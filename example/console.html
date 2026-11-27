@@ -1,0 +1,660 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!--
+  SBA-Auth example console. One file, no dependencies: it talks to the wallet through EIP-1193
+  (window.ethereum), to the example server through fetch, and does its own cryptography with WebCrypto.
+  It asks the wallet for signatures only. It never asks for a transaction.
+  Served by example/console.ts, which pins this file's script and style by hash in the page's policy.
+
+  Everything on the screen is invented. What is real is how each layer is reached:
+    1. connect a wallet directly
+    2. sign one session envelope (session mode: the overview is readable for a bounded window)
+    3. sign to open the sealed controls. The page makes a fresh P-256 key pair in memory and the signature
+       covers the public half, so the server seals the controls to a key the wallet vouched for
+    4. sign the one action inside, on its own (request mode: one action, one signature)
+    5. try the other one. ACID BURN is in the same envelope and takes the same kind of signature, under a
+       purpose of its own that this setup grants to nobody. The wallet that got this far is refused.
+  The session, the private key and the opened controls live in this page's memory and nowhere else. They are
+  dropped when the account or the chain changes, when they expire, and when the page is closed.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SBA-Auth example console</title>
+<style>
+  :root { --fg:#00ff66; --dim:#00aa44; --muted:#006622; --cyan:#00d4ff; --amber:#ffaa00; --red:#ff3344; --line:#1a3322; --grey:#555; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; background:#000; color:var(--fg); font:12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  [hidden] { display:none !important; }
+  button { font:inherit; }
+  .dim { color:var(--dim); } .muted { color:var(--muted); } .cyan { color:var(--cyan); } .amber { color:var(--amber); } .red { color:var(--red); } .grey { color:var(--grey); }
+
+  .gate { min-height:100vh; display:flex; align-items:center; justify-content:center; }
+  .prompt { width:440px; max-width:92vw; border:1px solid var(--cyan); background:rgba(0,212,255,.02); }
+  .prompt.bad { border-color:var(--red); }
+  .prompt-head { border-bottom:1px solid var(--cyan); padding:14px 20px; color:var(--cyan); font-size:13px; font-weight:bold; letter-spacing:.05em; display:flex; justify-content:space-between; align-items:center; }
+  .prompt.bad .prompt-head { border-color:var(--red); color:var(--red); }
+  .prompt-head small { color:var(--muted); font-size:10px; font-weight:normal; }
+  .prompt-body { padding:28px 24px; text-align:center; }
+  .prompt-body p { margin:0 0 8px; color:var(--dim); }
+  .prompt-body p.fine { color:var(--muted); font-size:10px; margin-bottom:24px; }
+  .who { color:var(--fg); word-break:break-all; }
+  .big { width:100%; padding:12px 24px; background:rgba(0,212,255,.08); color:var(--cyan); border:1px solid var(--cyan); font-size:13px; font-weight:bold; letter-spacing:.05em; cursor:pointer; }
+  .big:disabled { opacity:.5; cursor:not-allowed; }
+  .big.busy:disabled { cursor:wait; }
+  .link { background:none; border:0; padding:0; margin-top:16px; color:var(--muted); font-size:10px; text-decoration:underline; cursor:pointer; }
+  .error { color:var(--red); font-size:11px; margin-top:16px; }
+
+  .console { max-width:1180px; margin:0 auto; padding:12px 16px 40px; }
+  .bar { display:flex; align-items:center; gap:14px; flex-wrap:wrap; border:1px solid var(--line); padding:8px 12px; background:rgba(0,255,102,.015); }
+  .bar b { letter-spacing:.08em; }
+  .bar .grow { flex:1; }
+  .dot { font-size:13px; line-height:1; }
+  .small { background:transparent; color:var(--dim); border:1px solid var(--line); padding:2px 8px; font-size:10px; text-transform:uppercase; cursor:pointer; }
+  .tiles { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; margin-top:8px; }
+  .tile { border:1px solid var(--line); padding:10px 12px; background:rgba(0,255,102,.015); }
+  .tile .k { color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:.08em; }
+  .tile .v { font-size:20px; font-weight:bold; margin-top:2px; font-variant-numeric:tabular-nums; }
+  .grid { display:grid; grid-template-columns:minmax(0, 2.2fr) minmax(0, 1fr); gap:8px; margin-top:8px; align-items:start; }
+  .panel { border:1px solid var(--line); background:rgba(0,255,102,.015); min-width:0; }
+  .panel > h2 { margin:0; padding:6px 12px; border-bottom:1px solid var(--line); font-size:10px; letter-spacing:.12em; color:var(--dim); display:flex; justify-content:space-between; }
+  .panel > .in { padding:10px 12px; }
+  #map { display:block; width:100%; height:auto; padding:6px 0; }
+  #map-dots circle { fill:var(--dim); fill-opacity:.5; }
+  #map-cities circle { fill:var(--fg); fill-opacity:.8; }
+  .feed { list-style:none; margin:0; padding:0; font-size:10px; }
+  .feed li { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:1px 0; }
+  .lines div { display:flex; justify-content:space-between; gap:12px; font-size:11px; padding:1px 0; }
+
+  .vault { border-color:var(--red); background:rgba(255,51,68,.03); }
+  .vault > h2 { border-color:var(--red); color:var(--red); }
+  .vault.open { border-color:var(--amber); background:rgba(255,170,0,.03); }
+  .vault.open > h2 { border-color:var(--amber); color:var(--amber); }
+  .act { width:100%; padding:8px; background:rgba(0,0,0,.4); border:1px solid currentColor; font-size:12px; font-weight:bold; text-align:left; cursor:pointer; margin-top:10px; }
+  .act:disabled { opacity:.5; cursor:not-allowed; }
+  .act.busy:disabled { cursor:wait; }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; font-size:11px; }
+  .kv span:nth-child(odd) { color:var(--muted); }
+  .kv span:nth-child(even) { word-break:break-all; }
+  .kv.second { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
+  .arm { display:flex; align-items:center; gap:10px; margin-top:12px; cursor:pointer; user-select:none; }
+  .arm input { position:absolute; opacity:0; width:0; height:0; }
+  .arm i { width:38px; height:18px; border:1px solid var(--grey); position:relative; flex:none; }
+  .arm i::after { content:""; position:absolute; top:2px; left:2px; width:12px; height:12px; background:var(--grey); transition:left .12s; }
+  .arm input:checked + i { border-color:var(--red); }
+  .arm input:checked + i::after { left:22px; background:var(--red); }
+  .arm input:focus-visible + i { outline:1px solid var(--cyan); outline-offset:2px; }
+  #c-note { margin-top:10px; font-size:10px; }
+  .result { margin-bottom:12px; padding:8px; border:1px solid currentColor; font-size:11px; }
+  .result:empty { display:none; }
+  footer { margin-top:10px; color:var(--muted); font-size:10px; text-align:center; }
+  @media (max-width:820px) { .tiles { grid-template-columns:repeat(2, 1fr); } .grid { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+
+<div class="gate" id="gate-connect" hidden>
+  <div class="prompt">
+    <div class="prompt-head"><span>SBA EXAMPLE CONSOLE</span><small>SBA-Auth · step 1 of 2</small></div>
+    <div class="prompt-body">
+      <p>Connect the admin wallet directly.</p>
+      <p class="fine">EIP-1193 only · no wallet library, no third party</p>
+      <button class="big" id="connect">CONNECT ADMIN WALLET</button>
+      <div class="error" id="error-connect" hidden></div>
+    </div>
+  </div>
+</div>
+
+<div class="gate" id="gate-sign" hidden>
+  <div class="prompt">
+    <div class="prompt-head"><span>SBA EXAMPLE CONSOLE</span><small>SBA-Auth · step 2 of 2</small></div>
+    <div class="prompt-body">
+      <p>Connected as</p>
+      <p class="who" id="sign-address"></p>
+      <p class="fine">One signature opens a <span id="window-minutes"></span> minute session · held in this tab only</p>
+      <button class="big" id="sign">SIGN ADMIN SESSION</button>
+      <div><button class="link" id="disconnect-sign">disconnect</button></div>
+      <div class="error" id="error-sign" hidden></div>
+    </div>
+  </div>
+</div>
+
+<div class="gate" id="gate-denied" hidden>
+  <div class="prompt bad">
+    <div class="prompt-head"><span>ACCESS DENIED</span><small>SBA-Auth</small></div>
+    <div class="prompt-body">
+      <p class="who" id="denied-address"></p>
+      <p class="fine">Not enrolled, or not on this console's allowlist. The console gives one answer for every refusal.</p>
+      <div><button class="link" id="disconnect-denied">disconnect and try another wallet</button></div>
+      <div class="error" id="error-denied" hidden></div>
+    </div>
+  </div>
+</div>
+
+<div class="console" id="console" hidden>
+  <div class="bar">
+    <b class="cyan">SBA EXAMPLE CONSOLE</b>
+    <span><span class="dot">&#9679;</span> SESSION LIVE</span>
+    <span class="dim" id="identity"></span>
+    <span class="grow"></span>
+    <span class="muted" id="who"></span>
+    <span class="amber" id="countdown"></span>
+    <button class="small" id="signout">disconnect</button>
+  </div>
+
+  <div class="tiles" id="tiles"></div>
+
+  <div class="grid">
+    <section class="panel">
+      <h2><span>LIVE HANDSHAKE MAP</span><span class="muted" id="map-count"></span></h2>
+      <svg id="map" viewBox="0 0 1000 360" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Animated world map of invented traffic">
+        <defs>
+          <pattern id="map-dots" width="6.6" height="11.4" patternUnits="userSpaceOnUse">
+            <circle cx="1.65" cy="2.85" r="1.35"/><circle cx="4.95" cy="8.55" r="1.35"/>
+          </pattern>
+        </defs>
+        <path id="map-land" fill-rule="evenodd" fill="url(#map-dots)"/>
+        <g id="map-arcs" fill="none" stroke-width="1.4" stroke-linecap="round"></g>
+        <g id="map-cities"></g>
+      </svg>
+    </section>
+    <section class="panel">
+      <h2><span>EVENT FEED</span><span class="muted">invented</span></h2>
+      <div class="in"><ul class="feed" id="feed"></ul></div>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="panel">
+      <h2><span>SUBSYSTEMS</span><span class="muted">invented</span></h2>
+      <div class="in lines">
+        <div><span class="dim">edge mesh</span><span>nominal · 41 of 41 nodes</span></div>
+        <div><span class="dim">signature verifier</span><span>nominal · p99 3.1 ms</span></div>
+        <div><span class="dim">nonce cache</span><span>nominal · 0 replays accepted</span></div>
+        <div><span class="dim">flux capacitor</span><span class="amber">1.19 GW · below spec</span></div>
+        <div><span class="dim">intern supervision</span><span class="red">degraded</span></div>
+        <div><span class="dim">mainframe hamster</span><span>running</span></div>
+      </div>
+    </section>
+
+    <section class="panel vault" id="vault">
+      <h2><span id="vault-title">SEALED CONTROLS</span><span id="vault-clock"></span></h2>
+      <div class="in">
+        <div class="result" id="vault-result"></div>
+        <div id="vault-sealed">
+          <div class="red">SEALED · ADMIN SIGNATURE REQUIRED</div>
+          <div class="muted">Encrypted to a key made in this tab. One signature per opening.</div>
+          <button class="act red" id="vault-open">SIGN TO OPEN</button>
+        </div>
+        <div id="vault-opening" class="amber" hidden>&gt; signature received, unsealing...</div>
+        <div id="vault-opened" hidden>
+          <div class="kv">
+            <span>control</span><span id="c-label"></span>
+            <span>asset</span><span id="c-asset"></span>
+            <span>amount</span><span id="c-amount"></span>
+            <span>to</span><span id="c-to"></span>
+          </div>
+          <label class="arm"><input type="checkbox" id="arm"><i></i><span id="arm-text" class="grey">SAFE</span></label>
+          <button class="act red" id="vault-send" disabled></button>
+          <div class="kv second">
+            <span>control</span><span id="b-label"></span>
+            <span>does</span><span id="b-does"></span>
+            <span>remit</span><span id="b-remit"></span>
+            <span>held by</span><span id="b-holders"></span>
+          </div>
+          <button class="act red" id="vault-burn" disabled></button>
+          <button class="act dim" id="vault-reseal">RESEAL</button>
+          <div class="muted" id="c-note"></div>
+        </div>
+        <div class="error" id="error-console" hidden></div>
+      </div>
+    </section>
+  </div>
+
+  <footer>Everything on this screen is invented and nothing moves on chain. Every signature is real, and so is every refusal.</footer>
+</div>
+
+<script>
+'use strict';
+
+// ---------------------------------------------------------------- keccak-256, for the body hash
+// The browser has no keccak. This is the plain algorithm over 64-bit lanes as BigInt: slow and short, which is
+// right for hashing one request body.
+// keccak-begin
+function keccak256(bytes) {
+  const M = (1n << 64n) - 1n;
+  const RC = [0x1n, 0x8082n, 0x800000000000808an, 0x8000000080008000n, 0x808bn, 0x80000001n, 0x8000000080008081n,
+    0x8000000000008009n, 0x8an, 0x88n, 0x80008009n, 0x8000000an, 0x8000808bn, 0x800000000000008bn, 0x8000000000008089n,
+    0x8000000000008003n, 0x8000000000008002n, 0x8000000000000080n, 0x800an, 0x800000008000000an, 0x8000000080008081n,
+    0x8000000000008080n, 0x80000001n, 0x8000000080008008n];
+  const ROT = [0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14];
+  const rot = (v, n) => n === 0 ? v : ((v << BigInt(n)) | (v >> BigInt(64 - n))) & M;
+  const RATE = 136;
+  const padded = new Uint8Array(Math.ceil((bytes.length + 1) / RATE) * RATE);
+  padded.set(bytes);
+  padded[bytes.length] |= 0x01;
+  padded[padded.length - 1] |= 0x80;
+  const A = new Array(25).fill(0n);
+  for (let off = 0; off < padded.length; off += RATE) {
+    for (let i = 0; i < RATE / 8; i++) {
+      let lane = 0n;
+      for (let b = 7; b >= 0; b--) lane = (lane << 8n) | BigInt(padded[off + i * 8 + b]);
+      A[i] ^= lane;
+    }
+    for (let round = 0; round < 24; round++) {
+      const C = [0, 1, 2, 3, 4].map((x) => A[x] ^ A[x + 5] ^ A[x + 10] ^ A[x + 15] ^ A[x + 20]);
+      for (let x = 0; x < 5; x++) {
+        const D = C[(x + 4) % 5] ^ rot(C[(x + 1) % 5], 1);
+        for (let y = 0; y < 25; y += 5) A[x + y] ^= D;
+      }
+      const B = new Array(25);
+      for (let x = 0; x < 5; x++) for (let y = 0; y < 5; y++) B[y + 5 * ((2 * x + 3 * y) % 5)] = rot(A[x + 5 * y], ROT[x + 5 * y]);
+      for (let x = 0; x < 5; x++) for (let y = 0; y < 25; y += 5) A[x + y] = B[x + y] ^ ((~B[(x + 1) % 5 + y] & M) & B[(x + 2) % 5 + y]);
+      A[0] ^= RC[round];
+    }
+  }
+  let hex = '0x';
+  for (let i = 0; i < 4; i++) for (let b = 0; b < 8; b++) hex += Number((A[i] >> BigInt(8 * b)) & 0xffn).toString(16).padStart(2, '0');
+  return hex;
+}
+// keccak-end
+
+// ---------------------------------------------------------------- what is signed
+// These must match server/sba-auth.ts and client/sba-client.ts field for field.
+const DOMAIN_TYPE = [
+  { name: 'name', type: 'string' }, { name: 'version', type: 'string' },
+  { name: 'chainId', type: 'uint256' }, { name: 'verifyingContract', type: 'address' },
+];
+const SESSION_TYPE = [{ name: 'purpose', type: 'string' }, { name: 'nonce', type: 'string' }, { name: 'validUntil', type: 'string' }];
+const REQUEST_TYPE = [
+  { name: 'purpose', type: 'string' }, { name: 'method', type: 'string' }, { name: 'path', type: 'string' },
+  { name: 'bodyHash', type: 'string' }, { name: 'summary', type: 'string' }, { name: 'nonce', type: 'string' },
+  { name: 'issuedAt', type: 'string' },
+];
+const SESSION_WINDOW_MS = 30 * 60 * 1000;
+const ENVELOPE_INFO = 'sba-example-envelope-v1';
+// the same two sentences example/console.ts builds from the decoded body; the wallet shows them before signing
+const summaryOfOpen = (key) => `open the sealed controls for browser key ${key}`;
+const summaryOfTransfer = (c) => `send ${c.amount} ${c.asset} to ${c.to}`;
+const summaryOfBurn = (b) => `ACID BURN: self destruct this ${b.target}`;
+
+const $ = (id) => document.getElementById(id);
+const provider = () => window.ethereum ?? null;
+let config = null;       // from the server: chain, registry, purpose. None of it is secret.
+let address = null;
+let session = null;      // { header, expiresAt }: memory only
+let denied = false;
+let vault = null;        // the opened controls: memory only, gone on reseal
+let vaultPhase = 'sealed';
+let busy = '';
+let clock = null;
+let poll = null;
+
+const domain = () => ({ name: 'SBA Auth', version: '2', chainId: config.chainId, verifyingContract: config.registry });
+const randomNonce = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+const encodeHeader = (payload, signature) => btoa(JSON.stringify({ payload, signature }));
+const bytesOf = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const short = (a) => `${a.slice(0, 6)}...${a.slice(-4)}`;
+const mmss = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, '0')}`;
+const reason = (err, fallback) => (err && typeof err.message === 'string' && err.message ? err.message.split('\n')[0].slice(0, 160) : fallback);
+
+function fail(message) {
+  for (const id of ['error-connect', 'error-sign', 'error-denied', 'error-console']) {
+    $(id).textContent = message;
+    $(id).hidden = !message;
+  }
+}
+
+async function signTyped(primaryType, type, message) {
+  const typedData = { domain: domain(), types: { EIP712Domain: DOMAIN_TYPE, [primaryType]: type }, primaryType, message };
+  return provider().request({ method: 'eth_signTypedData_v4', params: [address, JSON.stringify(typedData)] });
+}
+
+async function onChain() {
+  const want = '0x' + config.chainId.toString(16);
+  if ((await provider().request({ method: 'eth_chainId' })) === want) return;
+  try {
+    await provider().request({ method: 'wallet_switchEthereumChain', params: [{ chainId: want }] });
+  } catch (err) {
+    if (!config.localChain || !err || err.code !== 4902) throw err;
+    await provider().request({ method: 'wallet_addEthereumChain', params: [{ chainId: want, ...config.localChain }] });
+  }
+}
+
+/** One mutation, one signature: the signature covers the method, the path, the body's hash and the summary. */
+async function signedPost(path, bodyObject, summary, purpose = config.purpose) {
+  await onChain();
+  const body = JSON.stringify(bodyObject);
+  const payload = {
+    purpose, method: 'POST', path,
+    bodyHash: keccak256(new TextEncoder().encode(body)), summary,
+    nonce: randomNonce(), issuedAt: new Date().toISOString(),
+  };
+  const signature = await signTyped('SbaRequest', REQUEST_TYPE, payload);
+  return fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-sba-request': encodeHeader(payload, signature) }, body });
+}
+
+// ---------------------------------------------------------------- session
+function reseal() {
+  vault = null;
+  vaultPhase = 'sealed';
+  $('arm').checked = false;
+}
+
+function dropSession() {
+  session = null;
+  reseal();
+  $('vault-result').textContent = '';
+  clearInterval(clock);
+  clearInterval(poll);
+}
+
+async function connect() {
+  fail('');
+  busy = 'connect'; render();
+  try {
+    const accounts = await provider().request({ method: 'eth_requestAccounts' });
+    address = accounts && accounts[0] ? accounts[0] : null;
+    denied = false;
+    dropSession();
+  } catch (err) {
+    fail(reason(err, 'the wallet refused'));
+  } finally { busy = ''; render(); }
+}
+
+function disconnect() {
+  address = null;
+  denied = false;
+  dropSession();
+  fail('');
+  render();
+}
+
+async function signSession() {
+  fail('');
+  busy = 'sign'; render();
+  try {
+    await onChain();
+    const expiresAt = Date.now() + SESSION_WINDOW_MS;
+    const payload = { purpose: config.purpose, nonce: randomNonce(), validUntil: new Date(expiresAt).toISOString() };
+    const signature = await signTyped('SbaSession', SESSION_TYPE, payload);
+    const header = encodeHeader(payload, signature);
+    // the server decides, on every request; this first read only tells the page which screen to show
+    const res = await fetch('/console/overview', { headers: { 'x-sba-session': header } });
+    if (!res.ok) { denied = true; return; }
+    session = { header, expiresAt };
+    showOverview(await res.json());
+    clock = setInterval(tick, 1000);
+    poll = setInterval(refresh, 10000);
+    tick();
+  } catch (err) {
+    fail(reason(err, 'signing failed'));
+  } finally { busy = ''; render(); }
+}
+
+function showOverview(o) {
+  $('identity').textContent = `identity ${String(o.as).slice(0, 10)}...${String(o.as).slice(-6)}`;
+  const tiles = $('tiles');
+  tiles.replaceChildren(...o.tiles.map((t) => {
+    const box = document.createElement('div'); box.className = 'tile';
+    const k = document.createElement('div'); k.className = 'k'; k.textContent = t.label;
+    const v = document.createElement('div'); v.className = 'v'; v.textContent = typeof t.value === 'number' ? t.value.toLocaleString('en-US') : String(t.value);
+    box.append(k, v);
+    return box;
+  }));
+}
+
+async function refresh() {
+  if (!session || document.hidden) return;
+  const res = await fetch('/console/overview', { headers: { 'x-sba-session': session.header } }).catch(() => null);
+  if (!res) return;
+  if (!res.ok) { dropSession(); fail('The console ended the session. Sign a new one.'); render(); return; }
+  showOverview(await res.json());
+}
+
+function tick() {
+  if (!session) return;
+  const left = session.expiresAt - Date.now();
+  if (left <= 0) { dropSession(); fail('The session expired. Sign a new one.'); render(); return; }
+  $('countdown').textContent = `session ${mmss(left)}`;
+  if (vault) {
+    const open = vault.expiresAt - Date.now();
+    if (open <= 0) { reseal(); render(); } else $('vault-clock').textContent = `reseals in ${mmss(open)}`;
+  }
+}
+
+// ---------------------------------------------------------------- the sealed controls
+async function openVault() {
+  fail('');
+  $('vault-result').textContent = '';
+  busy = 'open'; render();
+  try {
+    // the private half is not extractable and never leaves this function's closure and the browser's key store
+    const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    const key = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))));
+    const res = await signedPost('/console/vault/open', { action: 'open', key }, summaryOfOpen(key));
+    vaultPhase = 'opening'; render();
+    if (!res.ok) throw new Error('The console refused to open the controls.');
+    const { sealed } = await res.json();
+    const theirs = await crypto.subtle.importKey('raw', bytesOf(sealed.epk), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const shared = await crypto.subtle.deriveBits({ name: 'ECDH', public: theirs }, pair.privateKey, 256);
+    const base = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
+    const aes = await crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode(ENVELOPE_INFO) },
+      base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytesOf(sealed.iv) }, aes, bytesOf(sealed.ct));
+    const opened = JSON.parse(new TextDecoder().decode(plain));
+    if (!session) return;                                   // the session ended while the wallet was open
+    vault = { ...opened, expiresAt: Math.min(Number(opened.expiresAt), Date.now() + config.envelopeOpenMs) };
+    vaultPhase = 'open';
+    void refresh();
+  } catch (err) {
+    reseal();
+    fail(reason(err, 'the controls stayed sealed'));
+  } finally { busy = ''; if (vaultPhase === 'opening') vaultPhase = 'sealed'; tick(); render(); }
+}
+
+/** The same wallet, session and open envelope, asking under a purpose this setup grants to nobody. */
+async function runBurn() {
+  if (!vault || !$('arm').checked) return;
+  fail('');
+  busy = 'burn'; render();
+  const b = vault.burn;
+  try {
+    const res = await signedPost('/console/vault/burn', { action: 'burn', target: b.target, ticket: vault.ticket }, summaryOfBurn(b), b.remit);
+    if (!res.ok) {
+      // refused before the handler ran, so the ticket is unspent and the controls stay open
+      $('vault-result').textContent = `REFUSED (${res.status}) · ${b.label} needs the remit "${b.remit}" and this wallet does not hold it. Signing in and opening the controls did not grant it.`;
+      $('vault-result').className = 'result red';
+      return;
+    }
+    reseal();
+    const done = await res.json();
+    $('vault-result').textContent = `${done.reference} · ${done.did} · ${done.note}`;
+    $('vault-result').className = 'result amber';
+  } catch (err) {
+    fail(reason(err, 'the burn was not sent'));
+  } finally { busy = ''; render(); }
+}
+
+async function sendTransfer() {
+  if (!vault || !$('arm').checked) return;
+  fail('');
+  busy = 'send'; render();
+  const c = vault.control;
+  try {
+    const res = await signedPost('/console/vault/transfer',
+      { action: 'transfer', asset: c.asset, amount: c.amount, to: c.to, ticket: vault.ticket }, summaryOfTransfer(c));
+    // the ticket is spent whether or not the console accepted it, so the controls close either way
+    reseal();
+    if (!res.ok) throw new Error('The console refused the transfer. Open the controls again.');
+    const done = await res.json();
+    $('vault-result').textContent = `${done.reference} · ${done.did} · ${done.note}`;
+    $('vault-result').className = 'result amber';
+    void refresh();
+  } catch (err) {
+    fail(reason(err, 'the transfer was not sent'));
+  } finally { busy = ''; render(); }
+}
+
+// ---------------------------------------------------------------- what is on the screen
+function render() {
+  const p = provider();
+  const live = !!(address && session && !denied);
+  $('gate-connect').hidden = !!address;
+  $('gate-sign').hidden = !(address && !session && !denied);
+  $('gate-denied').hidden = !(address && denied);
+  $('console').hidden = !live;
+
+  $('connect').disabled = !p || busy === 'connect';
+  $('connect').classList.toggle('busy', busy === 'connect');
+  $('connect').textContent = !p ? 'NO WALLET DETECTED' : busy === 'connect' ? 'WAITING FOR WALLET...' : 'CONNECT ADMIN WALLET';
+  $('sign').disabled = busy === 'sign';
+  $('sign').classList.toggle('busy', busy === 'sign');
+  $('sign').textContent = busy === 'sign' ? 'WAITING FOR WALLET...' : 'SIGN ADMIN SESSION';
+  $('sign-address').textContent = $('denied-address').textContent = address ?? '';
+  $('who').textContent = address ? short(address) : '';
+  $('window-minutes').textContent = String(SESSION_WINDOW_MS / 60000);
+
+  const open = vaultPhase === 'open' && !!vault;
+  $('vault').classList.toggle('open', open);
+  $('vault-title').textContent = open ? 'CONTROLS OPEN' : 'SEALED CONTROLS';
+  $('vault-sealed').hidden = vaultPhase !== 'sealed';
+  $('vault-opening').hidden = vaultPhase !== 'opening';
+  $('vault-opened').hidden = !open;
+  $('vault-open').disabled = busy === 'open';
+  $('vault-open').classList.toggle('busy', busy === 'open');
+  $('vault-open').textContent = busy === 'open' ? 'WAITING FOR WALLET...' : 'SIGN TO OPEN';
+  if (!open) $('vault-clock').textContent = '';
+  if (open) {
+    const c = vault.control;
+    $('c-label').textContent = c.label;
+    $('c-asset').textContent = c.asset;
+    $('c-amount').textContent = c.amount;
+    $('c-to').textContent = `${c.to} (${c.recipient})`;
+    $('c-note').textContent = vault.note;
+    const armed = $('arm').checked;
+    $('arm-text').textContent = armed ? 'ARMED' : 'SAFE';
+    $('arm-text').className = armed ? 'red' : 'grey';
+    $('vault-send').disabled = !armed || busy === 'send';
+    $('vault-send').classList.toggle('busy', busy === 'send');
+    $('vault-send').textContent = busy === 'send' ? 'WAITING FOR WALLET...' : `SIGN AND SEND ${c.amount} ${c.asset} TO ${String(c.recipient).toUpperCase()}`;
+    const b = vault.burn;
+    $('b-label').textContent = b.label;
+    $('b-does').textContent = b.does;
+    $('b-remit').textContent = b.remit;
+    $('b-holders').textContent = b.holders === 0 ? 'nobody in this setup' : `${b.holders} identit${b.holders === 1 ? 'y' : 'ies'}`;
+    $('vault-burn').disabled = !armed || busy === 'burn';
+    $('vault-burn').classList.toggle('busy', busy === 'burn');
+    $('vault-burn').textContent = busy === 'burn' ? 'WAITING FOR WALLET...' : `SIGN AND RUN ${b.label}`;
+  }
+  mapRunning(live);
+}
+
+// ---------------------------------------------------------------- the map. Decoration only: every shot is invented.
+const LAND_PATH = "M33.3 18.1L38.9 30.7L61.1 41.9L77.8 39.1L94.4 32.1L108.3 33.5L108.3 7L66.7 2L50 5.6ZM108.3 33.5L138.9 50.2L154.2 65.6L155.6 89.3L165.3 104.7L175 110.2L180.6 117.2L194.4 122.8L205.6 135.3L208.3 145.1L219.4 153.5L233.3 157.7L244.4 160.5L255.6 164.7L262.5 170.2L269.4 177.2L279.2 178.6L284.7 178.6L283.3 174.4L273.6 175.8L268.1 170.2L269.4 159.1L261.1 156.3L254.2 156.3L255.6 149.3L258.3 140.9L248.6 142.3L245.8 149.3L238.9 149.9L230.6 142.3L229.2 128.4L230.6 122.8L238.9 118.6L252.8 118.6L255.6 115.8L263.9 117.2L270.8 122.8L275 130.6L277.8 127L273.6 115.8L280.6 108.8L288.9 103.3L290.3 94.9L294.4 87.9L305.6 85.1L305.6 79.5L313.9 76.7L316.7 75.3L322.2 72.6L330.6 71.2L318.1 62.8L333.3 60L344.4 55.8L333.3 46L322.2 36.3L313.9 33.5L302.8 29.3L283.3 26.5L283.3 33.5L286.1 41.9L280.6 53L272.2 54.4L261.1 47.4L244.4 41.9L236.1 34.9L238.9 27.9L250 22.3L261.1 18.1L272.2 15.3L258.3 9.8L236.1 9.8L211.1 9.8L188.9 9.8L166.7 7L144.4 5.6L125 7L108.3 7ZM277.8 -2.8L327.8 15.3L316.7 27.9L294.4 22.3L283.3 5.6ZM172.2 0L208.3 -2.8L222.2 5.6L188.9 8.9ZM250 -27.9L327.8 -27.9L305.6 -14L263.9 -14ZM54.2 138.1L70.8 147.9L63.9 140.9ZM297.2 -16.7L338.9 -27.9L444.4 -30.7L450 -11.2L438.9 5.6L388.9 19.5L377.8 33.5L361.1 27.9L350 14L338.9 0ZM263.9 139.5L277.8 136.7L294.4 145.1L286.1 145.7L263.9 140.9ZM293.1 145.7L309.7 146.5L308.3 150.7L294.4 150.7ZM279.2 178.6L286.1 177.2L300 167.4L313.9 171.6L327.8 171.6L341.7 184.2L355.6 188.4L361.1 198.1L361.1 203.7L377.8 207.9L391.7 210.7L402.8 217.7L402.8 226L397.2 237.2L391.7 251.2L386.1 262.3L375 267.9L366.7 276.3L363.9 284.7L355.6 293L347.2 298.6L338.9 307L327.8 309.8L319.4 318.1L318.1 326.5L311.1 340.5L309.7 348.8L304.2 353L294.4 346L291.7 334.9L295.8 323.7L297.2 312.6L301.4 293L304.2 273.5L304.2 256.7L290.3 242.8L280.6 223.3L275 214.9L275 206.5L280.6 199.5L283.3 192.6L284.7 184.2ZM484.7 100.5L475 97.7L475 90.7L475 80.9L477.8 79L494.4 79.5L495.8 74L487.5 67L495.8 62.8L505.6 58.6L511.1 55.8L516.7 51.6L523.6 50.2L526.4 40.5L529.2 40.5L527.8 48.8L533.3 48.8L538.9 50.2L551.4 48L558.3 46L558.3 41.9L568.1 40.5L566.7 36.3L577.8 34.9L586.1 36.3L586.1 47.4L586.1 55.8L591.7 64.2L600 69.8L594.4 74L583.3 72.6L577.8 76.7L577.8 83.7L580.6 86.5L572.2 87.9L566.7 89.3L563.9 93.5L561.1 99.1L558.3 93.5L554.2 89.3L552.8 83.7L544.4 79.5L537.5 74L534.7 76.7L540.3 83.7L544.4 86.5L551.4 89.3L545.8 93.5L543.1 94.9L544.4 89.3L538.9 87.1L534.7 85.1L529.2 80.9L523.6 76.7L519.4 79.5L513.9 80.1L508.3 80.9L508.9 83.7L500 89.3L500 93.5L494.4 98.5ZM513.9 38.5L515.3 27.9L527.8 22.3L538.9 12.6L547.2 7L561.1 4.2L577.8 2.8L586.1 5.6L579.2 6.1L583.3 27.9L579.2 32.1L563.9 33.5L559.7 32.1L559.7 25.1L569.4 19.5L561.1 17.3L558.3 22.3L548.6 27.9L547.2 33.5L551.4 34.9L545.8 43.3L540.3 46L534.7 44.1L531.9 39.1L530.6 36.3L522.2 38.8ZM484.2 61.4L491.7 60L503.9 58L504.7 53.6L500 51.6L498.6 48.8L495.8 46L494.4 41.9L495 39.9L490.3 37.4L486.1 37.4L483.3 40.5L484.7 44.7L486.7 47.4L491.1 48L490.3 49.4L491.7 51.9L487.2 52.2L488.3 54.4L485.6 56.7L491.7 57.2L487.5 58.6ZM477.2 49.4L484.7 49.7L484.7 46.9L482.5 46.6L479.2 46.6ZM471.1 56.9L482.8 55.3L483.1 51.6L482.5 50L477.2 49.4L476.4 46.6L472.2 49.7L472.2 53ZM433.3 18.1L438.9 15.6L455.6 15.3L462.5 18.7L450 24L437.5 22.9ZM452.8 142.3L455.6 156.3L452.8 160.5L458.3 170.2L463.9 175.8L477.8 188.4L488.9 186.4L505.6 183.3L516.7 188.9L526.4 189.8L527.2 192.6L526.4 200.9L525 203.7L533.3 214.9L536.1 223.3L533.3 237.2L532.8 248.4L540.3 263.7L543.1 276.3L550 293L555.6 298L569.4 295.8L577.8 291.6L590.3 280.5L598.6 267.9L597.2 256.7L612.5 242.8L612.5 231.6L609.7 220.5L608.3 212.1L613.9 205.1L622.2 195.3L633.3 187L641.7 168L620.8 166L616.7 159.1L608.3 149.3L602.8 142.3L598.6 134L591.7 122.8L590.3 117.2L583.3 113L569.4 112.2L555.6 110.2L541.7 111.6L530.6 107.4L527.8 97.7L522.2 97.7L508.3 98.2L494.4 101.9L483.3 101L472.2 117.2L462.5 124.2ZM622.2 272.1L631.9 270.7L640.3 244.2L636.1 235.8L622.2 245.6L620.8 259.5ZM590.3 117.2L595.8 113L597.2 108.8L600 99.1L588.9 99.9L579.2 98.5L575 96.3L573.1 90.7L573.6 87.9L580.6 86.5L586.1 86L600 85.1L615.3 85.1L604.2 76.7L605.6 69.8L600 69.8L591.7 64.2L586.1 55.8L586.1 39.1L591.7 30.7L602.8 22.3L622.2 16.7L622.2 11.2L652.8 9.8L666.7 8.4L688.9 7L702.8 1.4L722.2 -2.8L750 -9.8L766.7 -12.6L788.9 -15.9L813.9 -5.6L861.1 1.4L888.9 -1.4L916.7 2.8L944.4 7L972.2 5.6L1000 9.8L1000 20.9L994.4 26.5L972.2 33.5L955.6 34.9L952.8 44.7L938.9 57.2L933.3 47.4L933.3 39.1L944.4 30.7L922.2 34.9L902.8 34.9L888.9 50.2L891.7 58.6L888.9 65.6L875 79.5L861.1 82.3L859.7 97.7L858.3 102.7L851.4 104.7L850 96.3L847.2 90.7L837.5 92.1L827.8 92.1L836.1 97.7L831.9 103.3L836.1 114.4L837.5 121.4L830.6 129.8L822.2 137.3L815.3 139L805.6 143.7L800 140.9L794.4 145.1L800 154.9L802.8 167.4L797.2 171.6L791.7 175.8L788.9 171.6L777.8 164.7L780.6 182.8L787.5 197.3L780.6 194L777.8 184.2L773.6 178.6L772.2 167.4L762.5 156.3L761.1 150.7L755.6 140.9L750 139.5L744.4 140.9L738.9 145.1L727.8 154.9L722.2 157.7L722.2 164.7L721.7 173L715.3 178.6L711.1 173L702.8 156.3L702.2 147.9L694.4 142.3L700 138.1L688.9 135.3L686.1 131.2L672.2 130.6L658.3 129.8L656.9 125.6L638.9 117.2L633.3 118.6L640.3 128.4L643.1 132.6L650 133.1L656.4 127.5L663.9 138.1L659.7 147.9L650 153.5L636.1 161.9L625 164.7L619.4 165.5L618.6 159.1L608.3 140.9L600 122.8L595.8 122.8ZM861.1 113.9L863.9 106.6L875 106L888.3 103.5L891.7 97.7L894.2 87.9L888.9 86.5L887.5 93.5L879.2 99.1L869.4 101.9L863.9 104.7L859.7 107.4ZM888.9 82.3L904.2 80.1L897.2 75.3L893.1 76.7ZM833.3 139.5L838.6 131.2L834.7 132.6ZM721.7 177.2L727.2 178.6L725 184.2L722.2 183.6ZM833.3 161.9L838.9 149.3L844.4 163.3L836.1 164.7ZM838.9 181.4L851.4 178.6L848.6 184.2L840.3 184.2ZM802.2 197.6L804.2 195.3L813.9 191.2L822.2 181.4L830.6 187L827.8 195.3L822.2 209.3L816.7 212.1L805.6 209.3L802.8 200.9ZM764.7 185.6L772.2 191.2L788.9 206.5L793.9 217.1L788.9 216.3L777.8 203.7L769.4 195.3ZM792.2 217.7L818.1 222.7L816.7 224.9L794.4 220.5ZM831.9 202.3L836.1 197.3L847.2 196.7L841.7 200.9L838.9 209.3L834.7 216.3L830.6 212.1ZM863.9 203.7L875 210.7L891.7 207.9L908.3 217.7L916.7 230.2L905.6 224.7L891.7 226L883.3 223.3L866.7 212.1ZM816.7 262.3L816.7 273.5L819.4 295.8L827.8 298.6L844.4 293L863.9 288.8L877.8 298.6L886.1 305.6L900 308.4L908.3 307L916.7 304.2L922.2 293L926.4 279.1L925 270.7L916.7 262.3L905.6 252.6L904.2 241.4L895.8 230.2L893.1 237.2L893.1 247L890.3 249.8L879.2 244.2L879.2 234.4L866.7 233L861.1 235.8L852.8 240L844.4 247L838.9 251.2L827.8 256.7ZM902.8 315.3L911.1 315.3L909.7 322.3L904.2 319.5ZM979.7 297.2L988.9 305.6L995.8 306.1L990.3 315.3L984.7 316.2L980.6 309.8ZM979.2 314L983.3 316.7L975 325.1L963.9 330.7L962.5 327.9L972.2 320.9ZM630.6 97.7L650 97.7L650 86.5L644.4 69.8L630.6 72.6L636.1 83.7ZM244.4 71.2L266.7 71.2L288.9 78.1L280.6 82.3L269.4 85.1L255.6 84.3L255.6 78.1Z";
+const CITY_POINTS = [[370.6,266.5],[509.4,182.8],[602.2,204.6],[653.6,130.6],[788.3,197.3],[888.1,101.3],[920,295.5],[224.7,146.8],[337.8,297.5],[580.6,86.5],[551.1,295.5],[852.8,96],[796.7,218.2],[279.4,79],[294.2,187.8],[836.1,160.2],[523.6,68.7],[499.4,185.3],[286.1,234.4],[303.9,294.1],[779.2,162.6],[782.5,192.3],[629.7,132],[596.7,111.3],[985.6,303.9],[876.4,104.1],[158.1,63.3],[279.2,175.8],[478.9,107.2],[607.5,175.8],[796.4,170.8],[837.5,131.2]];
+const KINDS = [
+  ['replayed nonce', '#00d4ff'], ['stale session', '#00ff66'], ['wrong purpose', '#ffaa00'], ['forged signature', '#ff3344'],
+  ['unenrolled wallet', '#ffaa00'], ['body swapped', '#ff3344'], ['wrong chain', '#00d4ff'],
+];
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const MAX_IN_FLIGHT = 18;
+const nodeName = (i) => `NODE-${i.toString(16).toUpperCase().padStart(2, '0')}`;
+let running = false, refused = 0, mapTimers = new Set(), mapDrawn = false;
+
+function later(fn, ms) {
+  const id = setTimeout(() => { mapTimers.delete(id); if (running) fn(); }, ms);
+  mapTimers.add(id);
+}
+
+function fire(still) {
+  const layer = $('map-arcs');
+  const i = Math.floor(Math.random() * CITY_POINTS.length);
+  let j = i; while (j === i) j = Math.floor(Math.random() * CITY_POINTS.length);
+  const a = CITY_POINTS[i], b = CITY_POINTS[j];
+  const [kind, color] = KINDS[Math.floor(Math.random() * KINDS.length)];
+  const lift = Math.min(140, Math.abs(b[0] - a[0]) * 0.28 + 30);
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', `M${a[0]} ${a[1]} Q${(a[0] + b[0]) / 2} ${(a[1] + b[1]) / 2 - lift} ${b[0]} ${b[1]}`);
+  path.setAttribute('stroke', color);
+  layer.appendChild(path);
+  if (still) { path.setAttribute('stroke-dasharray', '5 7'); return; }
+  const length = path.getTotalLength();
+  path.setAttribute('stroke-dasharray', `${length} ${length}`);
+  path.setAttribute('stroke-dashoffset', `${length}`);
+  const ms = 500 + Math.random() * 700;
+  path.animate([{ strokeDashoffset: length }, { strokeDashoffset: 0 }], { duration: ms, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'forwards' });
+  later(() => {
+    const pulse = document.createElementNS(SVG_NS, 'circle');
+    pulse.setAttribute('cx', `${b[0]}`); pulse.setAttribute('cy', `${b[1]}`); pulse.setAttribute('r', '3');
+    pulse.setAttribute('fill', color);
+    pulse.style.transformBox = 'fill-box';
+    pulse.style.transformOrigin = 'center';
+    layer.appendChild(pulse);
+    pulse.animate([{ opacity: 0.9, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(4)' }], { duration: 800, easing: 'ease-out', fill: 'forwards' });
+    later(() => pulse.remove(), 850);
+    path.animate([{ strokeOpacity: 1 }, { strokeOpacity: 0 }], { duration: 700, delay: 150, fill: 'forwards' });
+    later(() => path.remove(), 900);
+
+    refused++;
+    $('map-count').textContent = `${refused.toLocaleString('en-US')} refused this session`;
+    const li = document.createElement('li');
+    const t = document.createElement('span'); t.className = 'muted'; t.textContent = new Date().toTimeString().slice(0, 8) + ' ';
+    const k = document.createElement('span'); k.style.color = color; k.textContent = kind;
+    const r = document.createElement('span'); r.className = 'dim'; r.textContent = ` ${nodeName(i)} > ${nodeName(j)} refused`;
+    li.append(t, k, r);
+    $('feed').prepend(li);
+    while ($('feed').children.length > 14) $('feed').lastChild.remove();
+  }, ms);
+}
+
+function mapRunning(on) {
+  if (on === running) return;
+  running = on;
+  if (!on) {
+    mapTimers.forEach((id) => clearTimeout(id)); mapTimers.clear();
+    $('map-arcs').replaceChildren(); $('feed').replaceChildren();
+    refused = 0; $('map-count').textContent = '';
+    return;
+  }
+  if (!mapDrawn) {
+    mapDrawn = true;
+    $('map-land').setAttribute('d', LAND_PATH);
+    $('map-cities').replaceChildren(...CITY_POINTS.map(([x, y]) => {
+      const c = document.createElementNS(SVG_NS, 'circle');
+      c.setAttribute('cx', `${x}`); c.setAttribute('cy', `${y}`); c.setAttribute('r', '1.8');
+      return c;
+    }));
+  }
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { for (let n = 0; n < 6; n++) fire(true); return; }
+  const loop = () => {
+    if (!document.hidden && $('map-arcs').childElementCount < MAX_IN_FLIGHT) fire(false);
+    later(loop, 110 + Math.random() * 300);
+  };
+  loop();
+}
+
+// ---------------------------------------------------------------- start
+async function boot() {
+  config = await (await fetch('/config.json')).json();
+  const p = provider();
+  if (p) {
+    p.request({ method: 'eth_accounts' }).then((a) => { if (a && a[0]) { address = a[0]; render(); } }).catch(() => {});
+    if (p.on) {
+      p.on('accountsChanged', (a) => { address = a && a[0] ? a[0] : null; denied = false; dropSession(); fail(''); render(); });
+      p.on('chainChanged', () => { dropSession(); render(); });
+    }
+  }
+  $('connect').onclick = connect; $('sign').onclick = signSession;
+  $('disconnect-sign').onclick = $('disconnect-denied').onclick = $('signout').onclick = disconnect;
+  $('vault-open').onclick = openVault; $('vault-send').onclick = sendTransfer; $('vault-burn').onclick = runBurn;
+  $('vault-reseal').onclick = () => { reseal(); render(); };
+  $('arm').onchange = render;
+  render();
+}
+boot();
+</script>
+</body>
+</html>

@@ -59,6 +59,16 @@ anvil &          # local chain
 npm run demo     # deploy, enroll, authenticate, full rejection matrix
 ```
 
+To sign in to something, `npm run console` serves a small admin console
+at `http://127.0.0.1:1337/` against the same local chain. It is a signing
+example and nothing in it is real except the signatures: one opens a
+session, one opens controls that are encrypted to a key made in the
+browser, one sends a simulated action, and one, made under a purpose the
+setup grants to nobody, is refused. To use your own wallet, name it:
+`SBA_CONSOLE_ADMIN=0xYourWallet npm run console`. The runner enrolls it on
+the local chain and computes its allowlist entry from the address. It
+asks for no key, and it refuses to run against any other chain.
+
 The demo exercises the whole pattern end to end as a 48-check acceptance
 and rejection matrix: domain, chain, and purpose binding; expiry and
 freshness; method, full-URL, body, and summary binding; raw-body
@@ -180,7 +190,7 @@ verify against the 1.1 domain. Full list: [SPEC.md changelog](SPEC.md#10-changel
 | `contracts/SoulboundAuthToken.sol` | Enrollment registry (open or approval-gated) | AGPL-3.0 |
 | `contracts/interfaces/ISBAIdentity.sol` | Minimal identity predicate surface | **MIT** — integrate against it without license questions |
 | `server/sba-auth.ts`, `server/sba-env.ts`, `client/sba-client.ts` | Verifier middleware, environment-file configuration, envelope signing | AGPL-3.0 |
-| `example/` | Runnable end-to-end demo against anvil | AGPL-3.0 |
+| `example/` | Runnable end-to-end demo and a sign-in console, both against anvil | AGPL-3.0 |
 
 ## Licensing
 
