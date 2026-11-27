@@ -27,6 +27,9 @@ control was confirmed by a test.
 
 The audit report is reproduced in full as
 [`2026-11-27-soulbound-security-audit.pdf`](2026-11-27-soulbound-security-audit.pdf).
+It is the report as it stands after the fixes: the findings still open,
+and the record of each finding closed, with what the reviewer saw at
+the fixed revision.
 
 Five findings: one High, one Medium, three Low. None is an
 authentication bypass under the configuration the documents describe.
@@ -36,10 +39,10 @@ the default configuration and narrow; two of the Low are about what the
 reference material teaches an adopter, and one is about what the
 enrollment record attests. Severity below is the audit's.
 
-**Status.** This entry records the audit as delivered, against the
-revision it read. The changes made in response, and the result of
-re-running the audit against them, are recorded here in the revision
-that makes them.
+**Status.** Four of the five findings are fixed and were closed when the
+audit was re-run against the fixes: the High, the Medium and two Low.
+One Low is open. The changes are in revisions `1295464` and `dc5a25a`;
+what changed and what the re-run found are recorded below.
 
 ---
 
@@ -47,11 +50,106 @@ that makes them.
 
 | ID | Finding | Severity | Disposition |
 | --- | --- | --- | --- |
-| H-1 | `assertConfig` does not validate `requestMaxAgeMs`, `sessionWindowMs` or `rpcTimeoutMs` (`server/sba-auth.ts`). A `NaN` or infinite value, which the `number` type permits and which `Number()` of an unset variable produces, removes the request age bound and single-use, and removes the session ceiling. The process starts and serves normally, so nothing signals the weaker gate | High | Open at this revision |
-| M-1 | Request-mode nonce expiry is measured at a later clock reading than the age check (`sbaRequestAuth`, `NonceCache.consume`). An envelope dated at the edge of the 60 second future allowance can be accepted a second time at the end of its life, inside one process, with no restart. Default configuration; the band is as wide as the difference in lookup latency between the two presentations | Medium | Open at this revision |
-| L-1 | The shipped `summarize` in `example/server.ts` and the README integration snippet are not injective over what a handler executes: several distinct bodies present the signer with one text. The body hash still binds the bytes. The loss is realised when an adopter's handler acts on a field the summary does not distinguish | Low (example) | Open at this revision |
-| L-2 | `USE_CASES.md` and `README.md` state request mode is single-use without the per-process qualifier that SPEC.md section 9 and the code carry, and the configuration table has no row for replica topology or nonce storage | Low (document) | Open at this revision |
-| L-3 | The enrollment authority's approval covers the candidate and the terms hash and not the commitment (`contracts/SoulboundAuthToken.sol`), so an approved candidate records any commitment, permanently. No access is gained: the allowlist still decides | Low | Open at this revision. Not addressed in this round |
+| H-1 | `assertConfig` does not validate `requestMaxAgeMs`, `sessionWindowMs` or `rpcTimeoutMs` (`server/sba-auth.ts`). A `NaN` or infinite value, which the `number` type permits and which `Number()` of an unset variable produces, removes the request age bound and single-use, and removes the session ceiling. The process starts and serves normally, so nothing signals the weaker gate | High | Fixed in `1295464`. Closed on re-run; guarded by a test |
+| M-1 | Request-mode nonce expiry is measured at a later clock reading than the age check (`sbaRequestAuth`, `NonceCache.consume`). An envelope dated at the edge of the 60 second future allowance can be accepted a second time at the end of its life, inside one process, with no restart. Default configuration; the band is as wide as the difference in lookup latency between the two presentations | Medium | Fixed in `1295464`. Closed on re-run; guarded by a test |
+| L-1 | The shipped `summarize` in `example/server.ts` and the README integration snippet are not injective over what a handler executes: several distinct bodies present the signer with one text. The body hash still binds the bytes. The loss is realised when an adopter's handler acts on a field the summary does not distinguish | Low (example) | Fixed in `1295464` and `dc5a25a`. Open on the first re-run, closed on the second; the example is guarded by a test, the two document snippets are not |
+| L-2 | `USE_CASES.md` and `README.md` state request mode is single-use without the per-process qualifier that SPEC.md section 9 and the code carry, and the configuration table has no row for replica topology or nonce storage | Low (document) | Fixed in `1295464`, with three comments brought into line in `dc5a25a`. Closed on re-run |
+| L-3 | The enrollment authority's approval covers the candidate and the terms hash and not the commitment (`contracts/SoulboundAuthToken.sol`), so an approved candidate records any commitment, permanently. No access is gained: the allowlist still decides | Low | Open. Not addressed in these revisions |
+
+## Fixed in the revisions that follow the audit
+
+Verified by strict typecheck and by the end-to-end matrix, which grows
+from 48 to 65 checks. Each code change landed with checks that failed
+against the audited revision, 13 in all.
+
+- **H-1:** `assertConfig` refuses a time setting that is not a finite
+  positive number. `sessionWindowMs`, `requestMaxAgeMs` and
+  `rpcTimeoutMs` are each absent, meaning the default, or a real
+  duration; anything else stops construction in both modes.
+- **M-1:** request mode reads the clock once, after verification,
+  re-applies the age bound on that reading, and keeps the nonce live
+  until one millisecond past `issuedAt` plus `requestMaxAgeMs`. An
+  envelope accepted once is refused for the rest of its life in that
+  process, whatever the identity lookup takes. Consumption stays after
+  verification. The check drives an edge-dated envelope under a
+  controlled clock at three lookup latencies; against the audited
+  revision the same envelope was accepted a second time.
+- **L-1:** the example decodes a body once into a typed action and
+  throws on any shape it does not know, which denies; the summary and
+  the handler both read the decoded action. The README integration
+  snippet and the example in the header of `server/sba-env.ts` show the
+  same pattern. The first fix changed two of those three places and
+  missed the header; the re-run kept the finding open until it was
+  done.
+- **L-2:** USE_CASES.md and README.md say single-use within the process
+  that verified it, the configuration table has a replica topology row,
+  and the comments in the client helper and the middleware header say
+  the same.
+
+Hardening done alongside. These are not findings of this audit and the
+re-run did not read them:
+
+- A function allowlist authorizes only by returning exactly `true`. It
+  was judged by truthiness, so a function returning a Promise, a string
+  or an object admitted every enrolled identity.
+- `.env.example` ships every value empty. It carried a filled-in purpose
+  and salt, so a copy with only the blanks filled in started, sharing
+  one audience with every other such copy.
+- The condition on the RPC guarantee is stated; see the correction
+  below.
+
+## Result of re-running the audit
+
+The audit was re-run twice, each time reading the reported findings
+against the fixed revision and the closure condition the audit gave for
+each. A re-run reads what was reported. It raises no new finding and is
+not a fresh audit.
+
+| Revision | Read | Result |
+| --- | --- | --- |
+| `1295464` | All five findings | H-1, M-1 and L-2 closed. L-1 open: one of its three reported places was unchanged. L-3 open: the contract is unchanged |
+| `dc5a25a` | L-1 | Closed. L-3 stands as reported |
+
+Each closure names the line that stops the reported path. The reviewers
+read the new checks in `example/demo.ts` and did not run them; the
+matrix runs in CI on every push and passes 65 of 65. Three closures are
+guarded by a test that would fail if the fix were reverted. L-2 is a
+document finding and has none, and nothing fails if the README snippet
+or the loader's header example reverts.
+
+Left over, noted by the re-run. None changed a verdict; none is decided
+yet:
+
+- `rpcTimeoutMs` is read from the configuration object on every
+  request, while the other two time settings are captured at
+  construction. A configuration object changed after construction
+  bypasses the new check for that one setting.
+- Session mode reads expiry and revocation before the identity lookup,
+  so a session can be accepted up to `rpcTimeoutMs` after its
+  `validUntil`, and a revocation made during a lookup does not stop
+  that request.
+- The time settings have no upper bound. A very large finite window
+  still constructs.
+- The clock is not monotonic. A backward step while the nonce cache is
+  at capacity is the one remaining way an expired nonce could be gone
+  while its envelope is inside its life again.
+- USE_CASES.md describes the commitment field as the binding to a
+  verified person without saying the authority's approval does not
+  attest it. This belongs with L-3.
+
+## Corrected in this log
+
+One property in the list below was stated more broadly than the code
+supports. "A compromised RPC or registry alone grants nothing" holds
+when the allowlist is a fixed set of identity values, which is the form
+the environment loader produces and the only form the documents
+describe. An identity value is derived from public inputs, so a lying
+node can return the right value for any address; it cannot add that
+value to a set it does not control. The `allowlist` option also accepts
+a function, and a function that admits by enrollment alone makes the
+node the sole witness that a signer ever enrolled. No shipped example
+does this. SPEC.md section 5 and the `allowlist` field now state the
+condition, and the bullet below carries it.
 
 ## Audited and found to hold
 
@@ -66,7 +164,8 @@ the report. Among them:
   zero, malformed or absent identity never reaches the allowlist.
 - Allowlist membership is the final gate and an empty list denies.
 - A compromised RPC or registry alone grants nothing and cannot vouch
-  for a foreign key.
+  for a foreign key, given an allowlist that is a fixed set of identity
+  values (see the correction above).
 - Every denial from the gate is the same response, and every error path
   fails closed.
 - The server holds nothing that can sign, stores no credential and logs
@@ -85,6 +184,12 @@ the report. Among them:
 
 One High, one Medium, three Low across eight sections. The core gate
 holds: signer recovery, live registry checks, local identity derivation
-and the allowlist all fail closed. What needs work is at the edge of
-it: the timing settings are trusted as given, and one clock reading is
-taken too early.
+and the allowlist all fail closed. What needed work was at the edge of
+it: the timing settings were trusted as given, and one clock reading
+was taken too early.
+
+After the fixes: one Low open across eight sections. The time settings
+are validated at construction, age and single-use are judged on one
+clock reading, and the reference material teaches the summary pattern
+the specification describes. What remains open is what the enrollment
+record attests under approval-gated enrollment.
