@@ -7,7 +7,8 @@
  * Session mode: one signature, reusable until expiry, revocable
  * server-side by its nonce. Request mode: one signature per action,
  * bound to method + full URL + body bytes + a human-readable summary the
- * server recomputes and verifies, single-use.
+ * server recomputes and verifies, single-use within the server process
+ * that verifies it (SPEC.md section 9).
  */
 
 import { keccak256, toBytes, type Address, type Hex } from 'viem';
@@ -119,8 +120,8 @@ export async function signSession(
 }
 
 /** Sign one request: header value for `x-sba-request`, bound to this
- *  exact method, full URL, body bytes, and summary; single-use and
- *  short-lived. `path` is the full path as the server will see it in
+ *  exact method, full URL, body bytes, and summary; single-use within
+ *  the server process that verifies it, and short-lived. `path` is the full path as the server will see it in
  *  `req.originalUrl`: mount prefix and query string included. Send the
  *  SAME body string you pass here; any difference in bytes changes the
  *  hash and the server denies. `summary` is the human-readable

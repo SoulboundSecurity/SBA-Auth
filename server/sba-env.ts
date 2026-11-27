@@ -25,7 +25,15 @@
  *   const config = {
  *     ...env,
  *     predicate: makeViemPredicate(publicClient, env.verifyingContract),
- *     summaryOf: (req) => `withdraw ${req.body.amount} ${req.body.token} to ${req.body.to}`,
+ *     // decodeWithdrawal parses the body ONCE into a typed action and
+ *     // throws on any shape it does not recognise; a throw denies. The
+ *     // handler executes from the same decoded action, never from
+ *     // req.body, so two bodies that would run differently can never
+ *     // show the signer the same text. The README shows the decoder.
+ *     summaryOf: (req) => {
+ *       const w = decodeWithdrawal(req.body);
+ *       return `withdraw ${w.amount} ${w.token} to ${w.to}`;
+ *     },
  *   };
  */
 

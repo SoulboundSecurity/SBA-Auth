@@ -12,7 +12,8 @@
  *   and low-stakes surfaces.
  * - Request mode (`sbaRequestAuth`): every request carries its own
  *   signature over (method, path, bodyHash, summary, nonce, issuedAt).
- *   Nonces are single-use and the signature binds to the exact action:
+ *   Nonces are single-use within the process that verifies them (SPEC.md
+ *   section 9) and the signature binds to the exact action:
  *   method and full URL in clear, the body as a hash, and a human-readable
  *   `summary` of the action that the server recomputes from the request
  *   and compares, so the signer's device shows the action and the server
