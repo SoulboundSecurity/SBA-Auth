@@ -269,6 +269,19 @@ salt, platform records cannot be joined to chain identities.
   purpose, expiry, freshness, method, full URL, body, summary, raw-body
   capture, nonce capacity, lying registry, construction guards,
   environment loading, revocation). `npm run demo`; also run in CI on every push.
+- `example/console.ts`, `example/console.html`: a sign-in console on the
+  same local node, for seeing both modes in a browser. `npm run console`.
+  Session mode opens it. Request mode then does three things, one
+  signature each: it opens controls that are encrypted to a key the page
+  made, it sends one simulated action, and it is refused a second action
+  that sits under a purpose of its own which the setup grants to nobody.
+  Everything the console shows is invented and nothing in it moves on
+  chain. It is an illustration, not part of the acceptance matrix, and
+  no claim in this document rests on it.
+
+| Controls open, switch safe | Armed | After the one action, sealed again |
+| --- | --- | --- |
+| ![The opened controls with the switch safe and both actions disabled](example/screenshots/console-controls-safe.png) | ![The opened controls armed, both actions enabled](example/screenshots/console-controls-armed.png) | ![The controls sealed again, showing the simulated transfer's reference](example/screenshots/console-transfer-sent.png) |
 
 **Provenance.** The SBA concept was first specified under MIT (tag
 `v0-concept`) and first deployed by Soulbound Finance, on its own

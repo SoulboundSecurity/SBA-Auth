@@ -274,7 +274,7 @@ const REQUEST_TYPE = [
 ];
 const SESSION_WINDOW_MS = 30 * 60 * 1000;
 const ENVELOPE_INFO = 'sba-example-envelope-v1';
-// the same two sentences example/console.ts builds from the decoded body; the wallet shows them before signing
+// the same sentences example/console.ts builds from the decoded body; the wallet shows them before signing
 const summaryOfOpen = (key) => `open the sealed controls for browser key ${key}`;
 const summaryOfTransfer = (c) => `send ${c.amount} ${c.asset} to ${c.to}`;
 const summaryOfBurn = (b) => `ACID BURN: self destruct this ${b.target}`;
@@ -378,10 +378,13 @@ async function signSession() {
     await onChain();
     const expiresAt = Date.now() + SESSION_WINDOW_MS;
     const payload = { purpose: config.purpose, nonce: randomNonce(), validUntil: new Date(expiresAt).toISOString() };
+    const signer = address;
     const signature = await signTyped('SbaSession', SESSION_TYPE, payload);
+    if (address !== signer) return;                          // the account changed while the wallet was open
     const header = encodeHeader(payload, signature);
     // the server decides, on every request; this first read only tells the page which screen to show
     const res = await fetch('/console/overview', { headers: { 'x-sba-session': header } });
+    if (address !== signer) return;
     if (!res.ok) { denied = true; return; }
     session = { header, expiresAt };
     showOverview(await res.json());
@@ -465,7 +468,10 @@ async function runBurn() {
     const res = await signedPost('/console/vault/burn', { action: 'burn', target: b.target, ticket: vault.ticket }, summaryOfBurn(b), b.remit);
     if (!res.ok) {
       // refused before the handler ran, so the ticket is unspent and the controls stay open
-      $('vault-result').textContent = `REFUSED (${res.status}) · ${b.label} needs the remit "${b.remit}" and this wallet does not hold it. Signing in and opening the controls did not grant it.`;
+      // the console gives one answer to every refusal; the page names the remit as the cause only when nobody holds it
+      $('vault-result').textContent = b.holders === 0
+        ? `REFUSED (${res.status}) · ${b.label} needs the remit "${b.remit}" and this wallet does not hold it. Signing in and opening the controls did not grant it.`
+        : `REFUSED (${res.status}) · the console refused ${b.label} under the remit "${b.remit}".`;
       $('vault-result').className = 'result red';
       return;
     }
