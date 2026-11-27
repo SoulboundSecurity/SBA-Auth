@@ -134,7 +134,11 @@ authentication live in different silos.
 
 **With SBA-Auth:** the enrollment mint carries a zero-knowledge identity
 commitment (the `commitment` field): KYC happens once, off-chain, and its
-proof commits on-chain at enrollment, bound to the operator's key. Every
+proof commits on-chain at enrollment, bound to the operator's key. Run
+this with approval-gated enrollment: the enrollment authority's approval
+covers the commitment, so the value on chain is the one the authority
+verified and a candidate cannot record another. Under open enrollment
+the commitment is self-declared and attests nothing. Every
 subsequent authentication is cryptographically downstream of a verified
 enrollment, with no personal data in the authentication path and none
 stored by the platform. The commitment field is deliberately opaque to

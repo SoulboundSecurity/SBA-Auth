@@ -74,7 +74,7 @@ asks for no key, and it refuses to run against any other chain.
 
 ![The example console after signing in: an invented dashboard, with the sealed controls opened by a second signature](example/screenshots/console-dashboard.png)
 
-The demo exercises the whole pattern end to end as a 65-check acceptance
+The demo exercises the whole pattern end to end as a 71-check acceptance
 and rejection matrix: domain, chain, and purpose binding; expiry and
 freshness; method, full-URL, body, and summary binding; raw-body
 capture; nonce capacity; a lying registry; construction guards;

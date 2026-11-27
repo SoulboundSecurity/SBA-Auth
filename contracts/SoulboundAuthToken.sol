@@ -46,7 +46,7 @@ contract SoulboundAuthToken {
         "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
     );
     bytes32 private constant ENROLLMENT_TYPEHASH = keccak256(
-        "EnrollmentApproval(address candidate,bytes32 eulaHash)"
+        "EnrollmentApproval(address candidate,bytes32 commitment,bytes32 eulaHash)"
     );
 
     event IdentityMinted(
@@ -105,11 +105,15 @@ contract SoulboundAuthToken {
      * @dev The identity derives from msg.sender, so enrollment cannot be
      *      performed on another address's behalf and the candidate key
      *      proves it can transact, not merely sign. When an enrollment
-     *      authority is set, its EIP-712 approval over (candidate, eulaHash)
-     *      must accompany the mint: the organization's enrollment process
-     *      (KYC, onboarding, approvals) gates here, once, and never touches
-     *      the per-request authentication path.
-     * @param commitment Optional ZK/KYC commitment (bytes32(0) if unused)
+     *      authority is set, its EIP-712 approval over (candidate,
+     *      commitment, eulaHash) must accompany the mint: the organization's
+     *      enrollment process (KYC, onboarding, approvals) gates here, once,
+     *      and never touches the per-request authentication path. The
+     *      approval covers the commitment, so the value recorded is the one
+     *      the authority approved. Under open enrollment nothing attests
+     *      the commitment: it is whatever the caller supplies.
+     * @param commitment Optional ZK/KYC commitment (bytes32(0) if unused);
+     *        under an enrollment authority, the commitment it approved
      * @param eulaHash Must match currentEulaHash; the transaction signature
      *        is the acceptance
      * @param enrollmentSig EIP-712 EnrollmentApproval signature from the
@@ -125,7 +129,7 @@ contract SoulboundAuthToken {
         if (eulaHash != currentEulaHash) revert EulaMismatch();
 
         if (enrollmentAuthority != address(0)) {
-            _verifyEnrollmentApproval(msg.sender, eulaHash, enrollmentSig);
+            _verifyEnrollmentApproval(msg.sender, commitment, eulaHash, enrollmentSig);
         }
 
         bytes32 identityId = keccak256(
@@ -227,14 +231,16 @@ contract SoulboundAuthToken {
 
     /**
      * @dev Verifies the enrollment authority's EIP-712 approval over
-     *      (candidate, eulaHash), domain-bound to this contract and chain.
+     *      (candidate, commitment, eulaHash), domain-bound to this contract
+     *      and chain.
      */
     function _verifyEnrollmentApproval(
         address candidate,
+        bytes32 commitment,
         bytes32 eulaHash,
         bytes calldata sig
     ) internal view {
-        bytes32 structHash = keccak256(abi.encode(ENROLLMENT_TYPEHASH, candidate, eulaHash));
+        bytes32 structHash = keccak256(abi.encode(ENROLLMENT_TYPEHASH, candidate, commitment, eulaHash));
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", DOMAIN_SEPARATOR, structHash));
         if (_recoverSigner(digest, sig) != enrollmentAuthority) revert InvalidEnrollmentApproval();
     }

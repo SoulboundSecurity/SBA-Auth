@@ -16,7 +16,7 @@
 import { readFileSync } from 'node:fs';
 import express from 'express';
 import { createPublicClient, createWalletClient, http, keccak256, toBytes, zeroHash, type Address, type Hex } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 import { createApp, EXAMPLE_PURPOSE, summarize } from './server.js';
 import { signSession, signRequest, bodyHashOf } from '../client/sba-client.js';
@@ -308,6 +308,59 @@ async function main() {
     } finally {
       Date.now = realNow;
     }
+  }
+
+  // ═══ Approval-gated enrollment: the approval covers the commitment (2026-11-27 L-3) ═
+  // A second registry with an enrollment authority. What the authority
+  // signs is the candidate, the commitment and the terms, so the
+  // commitment recorded on chain is the one the authority approved.
+  {
+    const authority = privateKeyToAccount(generatePrivateKey());
+    const candidate = privateKeyToAccount(generatePrivateKey());
+    const other = privateKeyToAccount(generatePrivateKey());
+    for (const account of [candidate, other]) {
+      await publicClient.request({ method: 'anvil_setBalance' as never, params: [account.address, '0x8ac7230489e80000'] as never });
+    }
+    const gated = (await publicClient.waitForTransactionReceipt({
+      hash: await adminWallet.deployContract({ abi: artifact.abi, bytecode: artifact.bytecode.object as Hex, args: [admin.address, authority.address] }),
+    })).contractAddress as Address;
+    await publicClient.waitForTransactionReceipt({
+      hash: await adminWallet.writeContract({ address: gated, abi: artifact.abi, functionName: 'setEulaHash', args: [eulaHash] }),
+    });
+    const enrollDomain = { name: 'SBA Enrollment', version: '1', chainId, verifyingContract: gated };
+    const approve = (signer: { signTypedData: typeof authority.signTypedData }, who: Address, commitment: Hex) => signer.signTypedData({
+      domain: enrollDomain,
+      types: { EnrollmentApproval: [{ name: 'candidate', type: 'address' }, { name: 'commitment', type: 'bytes32' }, { name: 'eulaHash', type: 'bytes32' }] },
+      primaryType: 'EnrollmentApproval', message: { candidate: who, commitment, eulaHash },
+    });
+    const approveOldForm = (who: Address) => authority.signTypedData({
+      domain: enrollDomain,
+      types: { EnrollmentApproval: [{ name: 'candidate', type: 'address' }, { name: 'eulaHash', type: 'bytes32' }] },
+      primaryType: 'EnrollmentApproval', message: { candidate: who, eulaHash },
+    });
+    const wouldMint = (account: typeof candidate, commitment: Hex, sig: Hex) => publicClient.simulateContract({
+      account, address: gated, abi: artifact.abi, functionName: 'mintIdentity', args: [commitment, eulaHash, sig],
+    }).then(() => true, () => false);
+
+    const approved = keccak256(toBytes('the commitment the authority verified'));
+    const substituted = keccak256(toBytes('a commitment the candidate chose'));
+    const approval = await approve(authority, candidate.address, approved);
+    check('enroll: an approval is refused with a commitment other than the one approved (2026-11-27 L-3)', !(await wouldMint(candidate, substituted, approval)));
+    check('enroll: an approval is refused with a zero commitment when another was approved (2026-11-27 L-3)', !(await wouldMint(candidate, zeroHash, approval)));
+    check('enroll: an approval is refused for a candidate it does not name', !(await wouldMint(other, approved, approval)));
+    check('enroll: an approval over the candidate and terms alone, the earlier form, is refused (2026-11-27 L-3)', !(await wouldMint(candidate, approved, await approveOldForm(candidate.address))));
+    check('enroll: an approval signed by a key that is not the authority is refused', !(await wouldMint(candidate, approved, await approve(admin, candidate.address, approved))));
+    let recorded: unknown = null;
+    try {
+      const candidateWallet = createWalletClient({ account: candidate, chain: foundry, transport: http(RPC_URL) });
+      const minted = await publicClient.waitForTransactionReceipt({
+        hash: await candidateWallet.writeContract({ address: gated, abi: artifact.abi, functionName: 'mintIdentity', args: [approved, eulaHash, approval] }),
+      });
+      if (minted.status === 'success') {
+        recorded = ((await publicClient.readContract({ address: gated, abi: artifact.abi, functionName: 'getIdentity', args: [candidate.address] })) as unknown[])[1];
+      }
+    } catch { /* a revert leaves nothing recorded, and the check below fails */ }
+    check('enroll: the same approval with the approved commitment mints, and that commitment is the one recorded (2026-11-27 L-3)', recorded === approved);
   }
 
   // ═══ Construction-time guards (2026-10-13 hardening, V-01, V-03, V-05) ═

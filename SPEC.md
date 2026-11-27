@@ -30,9 +30,11 @@ Properties enrollment buys:
 - **Terms acceptance** recorded cryptographically at mint.
 - **Policy attachment.** Under approval-gated enrollment, the mint
   requires an EIP-712 co-signature from an enrollment authority over the
-  candidate address: KYC, HR onboarding, and multi-party approval push
-  into this single gate and never touch the per-request hot path. Under
-  open enrollment, the allowlist (below) is the sole authorizer.
+  candidate address, the commitment and the terms hash
+  (`EnrollmentApproval(address candidate,bytes32 commitment,bytes32
+  eulaHash)`): KYC, HR onboarding, and multi-party approval push into
+  this single gate and never touch the per-request hot path. Under open
+  enrollment, the allowlist (below) is the sole authorizer.
 - **A public, append-only roster of eligibility.** Every identity that
   could ever be authorized is a visible on-chain event with a timestamp
   and a gas receipt. Identities cannot transfer, so a new key means a
@@ -43,7 +45,11 @@ Properties enrollment buys:
   Deployments that need an auditable authorization history keep the
   allowlist under change control.
 - **An attachment point for verified identity**: the enrollment carries an
-  opaque commitment field for zero-knowledge identity proofs.
+  opaque commitment field for zero-knowledge identity proofs. Under
+  approval-gated enrollment the authority's approval covers the
+  commitment, so the value recorded is the one the authority approved
+  and a candidate cannot substitute another. Under open enrollment
+  nothing attests it: the commitment is whatever the caller supplied.
 
 **Authentication** is the cheap, stateless, per-request part: recover a
 signer from an EIP-712 signature, confirm against live chain state that
@@ -286,11 +292,11 @@ salt, platform records cannot be joined to chain identities.
 - `client/sba-client.ts` — envelope construction and signing for any viem
   wallet client.
 - `example/` — a runnable end-to-end demonstration against a local anvil
-  node: deploy, enroll, authorize, and a 65-check acceptance and
+  node: deploy, enroll, authorize, and a 71-check acceptance and
   rejection matrix covering every claim in this document (domain, chain,
   purpose, expiry, freshness, method, full URL, body, summary, raw-body
   capture, nonce capacity, lying registry, construction guards,
-  environment loading, revocation). `npm run demo`; also run in CI on every push.
+  environment loading, revocation, approval-gated enrollment). `npm run demo`; also run in CI on every push.
 - `example/console.ts`, `example/console.html`: a sign-in console on the
   same local node, for seeing both modes in a browser. `npm run console`.
   Session mode opens it. Request mode then does three things, one
@@ -348,6 +354,25 @@ which this repo's contracts follow.
   positive number of milliseconds. Anything else stops construction.
 
 ## 10. Changelog
+
+**After 1.1 (2026-11-27), from the security team audit of 1.1.** The
+enrollment approval now covers the commitment: the signed type is
+`EnrollmentApproval(address candidate,bytes32 commitment,bytes32
+eulaHash)`, so under approval-gated enrollment the commitment recorded
+is the one the authority approved. This changes the approval's signed
+format. An approval in the earlier form, over the candidate and the
+terms hash alone, does not verify against a registry deployed from this
+revision, and an authority's signer must produce the new form. A
+registry already deployed keeps the bytecode it has and the earlier
+form. Open enrollment is unchanged. In the middleware: the three time
+settings are validated at construction; request mode judges age and
+single-use on one clock reading taken after verification; a function
+allowlist authorizes only by returning exactly `true`; and the
+condition on the RPC guarantee is stated (section 5). The example and
+the integration snippets decode a body once into a typed action,
+`.env.example` ships every value empty, and "single-use" is qualified
+as per process wherever it is said. Envelope format unchanged. Demo
+matrix 48 to 71 checks. Recorded in `audits/`.
 
 **1.1 (2026-10-20), envelope format 2.** Signer transparency: the
 request typed data gains a `summary` field, so the EIP-712 confirmation
