@@ -39,13 +39,16 @@ public chain and the registration policy in a smart contract:
 - **Two modes.** Session mode: one signature per bounded window,
   instantly revocable. Request mode: one signature per action, bound to
   method + full URL + body hash + a human-readable summary the server
-  recomputes and verifies, single-use — every dangerous action becomes
-  one hardware-wallet confirmation that shows the action and binds the
-  bytes.
+  recomputes and verifies, single-use within the process that verified
+  it (run request mode on one replica, or behind a shared nonce store;
+  SPEC section 9). Every dangerous action becomes one hardware-wallet
+  confirmation that shows the action and binds the bytes.
 
 Database compromise yields nothing. Server compromise yields nothing an
-attacker can present. RPC compromise alone yields nothing. Access reduces
-to possession of an enrolled, allowlisted hardware key.
+attacker can present. RPC compromise alone yields nothing, provided the
+allowlist is a fixed set of identity values, which is the only form the
+environment file can express (SPEC section 5). Access reduces to
+possession of an enrolled, allowlisted hardware key.
 
 Full pattern: [SPEC.md](SPEC.md). Deployment scenarios and configuration
 guidance: [USE_CASES.md](USE_CASES.md).
@@ -71,7 +74,7 @@ asks for no key, and it refuses to run against any other chain.
 
 ![The example console after signing in: an invented dashboard, with the sealed controls opened by a second signature](example/screenshots/console-dashboard.png)
 
-The demo exercises the whole pattern end to end as a 48-check acceptance
+The demo exercises the whole pattern end to end as a 65-check acceptance
 and rejection matrix: domain, chain, and purpose binding; expiry and
 freshness; method, full-URL, body, and summary binding; raw-body
 capture; nonce capacity; a lying registry; construction guards;
@@ -98,15 +101,35 @@ Server integration is one middleware per surface:
 import { sbaSessionAuth, sbaRequestAuth, makeViemPredicate } from './server/sba-auth.js';
 import { sbaConfigFromEnv } from './server/sba-env.js';
 
+// Decode the body ONCE into a typed action, and throw on any shape you do
+// not recognise: a throw denies. The summary and the handler both read
+// that object and nothing else, so two bodies that would execute
+// differently can never show the signer the same text.
+type Withdrawal = { amount: string; token: 'USDC' | 'WBTC'; to: `0x${string}` };
+function decodeWithdrawal(body: unknown): Withdrawal {
+  const b = body as Record<string, unknown>;
+  if (!b || typeof b !== 'object' || Array.isArray(b) || Object.keys(b).length !== 3) throw new Error('not a withdrawal');
+  if (typeof b.amount !== 'string' || !/^\d+(\.\d+)?$/.test(b.amount)) throw new Error('not a withdrawal');
+  if (b.token !== 'USDC' && b.token !== 'WBTC') throw new Error('not a withdrawal');
+  if (typeof b.to !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(b.to)) throw new Error('not a withdrawal');
+  return { amount: b.amount, token: b.token, to: b.to as `0x${string}` };
+}
+
 const env = sbaConfigFromEnv();                 // throws on anything missing, zero, or malformed
 const config = {
   ...env,                                       // chainId, verifyingContract, purpose, deriveIdentity, allowlist
   predicate: makeViemPredicate(publicClient, env.verifyingContract),
-  summaryOf: (req) => `withdraw ${req.body.amount} ${req.body.token} to ${req.body.to}`,
+  summaryOf: (req) => {
+    const w = decodeWithdrawal(req.body);
+    return `withdraw ${w.amount} ${w.token} to ${w.to}`;
+  },
 };
 
 app.get('/admin/balances', rateLimiter, sbaSessionAuth(config), handler);
-app.post('/admin/withdraw', rateLimiter, sbaRequestAuth(config), handler);
+app.post('/admin/withdraw', rateLimiter, sbaRequestAuth(config), (req, res) => {
+  const withdrawal = decodeWithdrawal(req.body);   // the same decoder; the handler never reads req.body itself
+  // ... execute `withdrawal`
+});
 ```
 
 Onboarding an operator is one enrollment and one new allowlist entry;
@@ -131,7 +154,8 @@ summary the server verifies against exactly what executes. There is no
 password lifecycle, no MFA reset
 desk, and no server-side credential to steal or rotate. Deprovisioning
 is a one-line allowlist change; database, backend, or RPC compromise
-mints no access, because nothing the server stores can sign.
+mints no access, because nothing the server stores can sign and the
+allowlist is a fixed set of identity values (SPEC section 5).
 
 ## Operating envelope
 

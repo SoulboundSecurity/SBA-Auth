@@ -79,7 +79,18 @@ export interface SbaConfig {
    *  `deriveIdentityLocal` with their own salt. */
   deriveIdentity: (address: Address) => Hex;
 
-  /** Authorized identity values (lowercased 0x hex), or a predicate. */
+  /** Authorized identity values (lowercased 0x hex), or a function that
+   *  answers for one identity value. A function authorizes only by
+   *  returning exactly `true`.
+   *
+   *  The guarantee that a compromised RPC or registry grants nothing
+   *  rests on this being a FIXED SET of identity values, whether listed
+   *  here or looked up by the function. An identity value is derived
+   *  from public inputs, so a lying node can return the right value for
+   *  any address; what it cannot do is put that value in your set. A
+   *  function that admits by enrollment alone (for example one that
+   *  returns `true` for every identity) makes the node the sole witness
+   *  that a signer ever enrolled. */
   allowlist: Iterable<string> | ((identityId: string) => boolean);
 
   /** Session mode: max signature lifetime. Default 1h. */
@@ -275,6 +286,17 @@ function assertConfig(config: SbaConfig): void {
   ) {
     throw new Error('sba-auth: nonceCacheMax must be a positive integer');
   }
+  // A time setting that is not a finite positive number does not fail
+  // later: it silently removes the bound it was meant to set. NaN makes
+  // every age comparison false and every stored nonce already expired; an
+  // infinite session window is a credential with no end date. Absent
+  // means the default; anything else must be a real duration.
+  for (const key of ['sessionWindowMs', 'requestMaxAgeMs', 'rpcTimeoutMs'] as const) {
+    const value: unknown = config[key];
+    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value <= 0)) {
+      throw new Error(`sba-auth: ${key} must be a finite positive number of milliseconds`);
+    }
+  }
 }
 
 function makeAllowCheck(allowlist: SbaConfig['allowlist']): (id: string) => boolean {
@@ -305,9 +327,11 @@ class NonceCache {
   constructor(private max: number) {}
 
   /** Returns false if the nonce was already seen and is still live, or if
-   *  the cache is full of live nonces (fail closed). */
-  consume(nonce: string, ttlMs: number): boolean {
-    const now = Date.now();
+   *  the cache is full of live nonces (fail closed). The caller supplies
+   *  both the clock reading and the expiry: the reading is the one its
+   *  own age check used, so the two can never disagree about whether an
+   *  envelope is still inside its life. */
+  consume(nonce: string, expiresAtMs: number, now: number): boolean {
     const existing = this.entries.get(nonce);
     if (existing !== undefined && existing > now) return false;
     this.entries.delete(nonce);
@@ -317,7 +341,7 @@ class NonceCache {
       }
       if (this.entries.size >= this.max) return false;
     }
-    this.entries.set(nonce, now + ttlMs);
+    this.entries.set(nonce, expiresAtMs);
     return true;
   }
 }
@@ -350,11 +374,17 @@ async function verifyIdentity(
   ) return null;
 
   // Unconditional: the registry is never the sole witness to the binding
-  // between a signer and an identity value.
+  // between a signer and an identity value. This stops a node from
+  // presenting someone else's identity for this signer. It does not prove
+  // the signer enrolled, since the expected value is computed from public
+  // inputs; that the value is one of a fixed, authorized set is the
+  // allowlist's job (see `SbaConfig.allowlist`).
   const expected = config.deriveIdentity(address).toLowerCase();
   if (identity.identityId.toLowerCase() !== expected) return null;
 
-  if (!allowCheck(identity.identityId)) return null;
+  // Exactly `true`, never truthiness: a function that returns a Promise,
+  // a string or an object has not said yes.
+  if (allowCheck(identity.identityId) !== true) return null;
   return identity.identityId;
 }
 
@@ -571,7 +601,17 @@ export function sbaRequestAuth(config: SbaConfig): RequestHandler {
       // transient verification failure never burns a valid signature. Of
       // two concurrent replays passing verification, exactly one wins:
       // consume is a synchronous map operation.
-      if (!nonces.consume(payload.nonce, maxAgeMs + 60_000)) return deny(res);
+      //
+      // ONE clock reading, taken here after verification, decides both the
+      // age bound and the nonce: the envelope must still be inside its
+      // life now, and its nonce stays live strictly past the last moment
+      // that can be true. The earlier reading only spared a lookup for an
+      // envelope that was already too old. Judged on two readings, an
+      // envelope accepted once could be accepted again in the gap between
+      // them at the very end of its life.
+      const settled = Date.now();
+      if (settled - issuedAtMs > maxAgeMs) return deny(res);
+      if (!nonces.consume(payload.nonce, issuedAtMs + maxAgeMs + 1, settled)) return deny(res);
 
       req.sbaAuth = {
         address: recovered,

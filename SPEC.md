@@ -108,7 +108,10 @@ the middle.
   is required configuration; the middleware refuses to construct
   without it.
 - The identity value is on the allowlist (authorization data, loaded at
-  construction; an empty list denies everything).
+  construction; an empty list denies everything). The allowlist is a
+  set of identity values, or a function that answers for one value and
+  authorizes only by returning exactly `true`. Section 5 states why the
+  set must be a fixed one.
 
 **What the domain and the purpose bind.** The EIP-712 domain is
 `{name, version, chainId, verifyingContract}` and **`verifyingContract`
@@ -195,12 +198,31 @@ on how the deployment writes `summaryOf`.
 
 Compromise matrix: **database** yields nothing (no credentials exist
 there); **server** yields nothing an attacker can present (authorization
-data cannot sign); **registry or RPC alone** yields nothing (the
-mandatory local derivation check is computed from the signer's own
-address, not from anything the registry returns); **deployment configuration
+data cannot sign); **registry or RPC alone** yields nothing, on one
+condition stated below (the mandatory local derivation check is computed
+from the signer's own address, not from anything the registry returns,
+and the allowlist is a fixed set of identity values); **deployment configuration
 tampering** requires access that is root-equivalent by definition. Access
 reduces to possession of an enrolled, allowlisted hardware key, verified
 against live chain state on every request.
+
+**The condition on the RPC guarantee.** An identity value is derived
+from public inputs: the signer's address, the deployment salt and the
+chain id. A node that lies can therefore return the correct value for
+any address, enrolled or not, and the derivation check will pass. What
+the derivation check stops is a node presenting someone else's identity
+for a signer. What stops a node vouching for a signer who never
+enrolled is the allowlist, and only when it is a **fixed set of
+identity values**: the node cannot add a value to a set it does not
+control, so its lie gains nothing. This is the form `SBA_ALLOWLIST`
+expresses and the only form the environment loader can produce. The
+`allowlist` option also accepts a function. A function that looks an
+identity up in a fixed set keeps the guarantee. A function that admits
+by enrollment alone, for example one that returns `true` for every
+identity, does not: the node becomes the sole witness that a signer
+ever enrolled, and compromising it grants access to any key. Do not
+write that function. If every enrolled identity really is to be
+admitted, enumerate them.
 
 ## 6. Threat model
 
@@ -213,8 +235,8 @@ bound domain: a signature for one registry verifies nowhere else);
 replay (request-mode nonces, per instance; session revocation, per
 instance); post-signing action tampering (body hash, full URL);
 display-versus-execution divergence (server-verified summary); registry
-equivocation (mandatory local derivation check); registry outage
-(fail-closed).
+equivocation (mandatory local derivation check, with a fixed-set
+allowlist; section 5); registry outage (fail-closed).
 
 **Explicitly out of scope:** the signer endpoint. This covers a
 compromised operator machine during an active window, and also
@@ -264,7 +286,7 @@ salt, platform records cannot be joined to chain identities.
 - `client/sba-client.ts` — envelope construction and signing for any viem
   wallet client.
 - `example/` — a runnable end-to-end demonstration against a local anvil
-  node: deploy, enroll, authorize, and a 48-check acceptance and
+  node: deploy, enroll, authorize, and a 65-check acceptance and
   rejection matrix covering every claim in this document (domain, chain,
   purpose, expiry, freshness, method, full URL, body, summary, raw-body
   capture, nonce capacity, lying registry, construction guards,
@@ -314,7 +336,16 @@ which this repo's contracts follow.
   to `requestMaxAgeMs` in the past (default 90 seconds, no additional
   grace) and up to 60 seconds in the future. Session mode rejects an
   expired `validUntil` with no grace and accepts a `validUntil` up to
-  the session window plus 60 seconds ahead.
+  the session window plus 60 seconds ahead. In request mode the age
+  bound and the nonce's lifetime are judged on one clock reading, taken
+  after verification: an envelope is accepted only if it is still
+  inside its life at that reading, and its nonce stays live until one
+  millisecond past `issuedAt` plus `requestMaxAgeMs`, the last moment it
+  could be. An envelope accepted once is therefore refused for the rest
+  of its life in that process, whatever the identity lookup takes.
+- The three time settings (`sessionWindowMs`, `requestMaxAgeMs`,
+  `rpcTimeoutMs`) are each absent, meaning the default, or a finite
+  positive number of milliseconds. Anything else stops construction.
 
 ## 10. Changelog
 

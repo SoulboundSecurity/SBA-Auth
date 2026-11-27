@@ -186,6 +186,16 @@ async function main() {
   const strangerReq = await signRequest(strangerWallet, stranger, cfg, { method: 'POST', path: '/admin/action', body, summary });
   check('request: enrolled but not allowlisted key is denied', await post('/admin/action', strangerReq.header, body) === 403);
 
+  // ═══ The example summary is injective (2026-11-27 L-1) ══════════════
+  // One decoder, used by the summary and by the handler. A body it does
+  // not recognise has no summary at all, and a missing summary denies.
+  const unknownBodies: unknown[] = [{ action: 7 }, { action: null }, { action: ['rotate-keys'] }, { action: '' }, { action: 'rotate-keys', also: 1 }, []];
+  check('summary: a body the example does not recognise has no summary (2026-11-27 L-1)', unknownBodies.every((b) => throws(() => summarize(b))));
+  check('summary: no action and an action named "none" read differently (2026-11-27 L-1)', summarize({}) !== summarize({ action: 'none' }));
+  const numeric = JSON.stringify({ action: 7 });
+  const numericSigned = await signRequest(adminWallet, admin, cfg, { method: 'POST', path: '/admin/action', body: numeric, summary: 'action: none' });
+  check('request: an unrecognised body is denied whatever summary was signed over it (2026-11-27 L-1)', await post('/admin/action', numericSigned.header, numeric) === 403);
+
   // ═══ Raw-body capture (V-09) ════════════════════════════════════════
   {
     const noCapture = createApp({ rpcUrl: RPC_URL, chainId, registry, allowlist: [identityId], captureRawBody: false });
@@ -232,6 +242,74 @@ async function main() {
     srv.close();
   }
 
+  // ═══ A function allowlist authorizes only by answering exactly true ══
+  {
+    const answers: [string, unknown, number][] = [
+      ['true', true, 200], ['false', false, 403],
+      ['a Promise of false', Promise.resolve(false), 403], ['a non-empty string', 'yes', 403],
+      ['the number 1', 1, 403], ['an object', {}, 403],
+    ];
+    const allowApp = express();
+    answers.forEach(([, answer], i) => {
+      allowApp.get(`/a${i}`, sbaSessionAuth({
+        chainId, verifyingContract: registry, purpose: EXAMPLE_PURPOSE,
+        predicate: async () => ({ identityId }),
+        deriveIdentity: (a) => deriveIdentityLocal(a, 'SBA_SALT_V1', chainId),
+        allowlist: (() => answer) as never,
+      }), (_req, res) => { res.json({ ok: true }); });
+    });
+    const srv = await listen(allowApp);
+    const fresh = await signSession(adminWallet, admin, cfg);
+    for (const [i, [label, , want]] of answers.entries()) {
+      const got = (await fetch(`${srv.base}/a${i}`, { headers: { 'x-sba-session': fresh.header } })).status;
+      check(`allowlist: a function answering ${label} ${want === 200 ? 'authorizes' : 'denies'} (strict boolean)`, got === want);
+    }
+    srv.close();
+  }
+
+  // ═══ One clock reading decides age and single-use (2026-11-27 M-1) ══
+  // An envelope dated at the edge of the future allowance lives longest.
+  // Under a controlled clock and a lookup that takes a chosen time, once
+  // it has been accepted it must be refused on every later presentation.
+  {
+    const realNow = Date.now;
+    const t0 = realNow();
+    let clock = t0;
+    let latency = 0;
+    Date.now = () => clock;
+    try {
+      const maxAge = SBA_DEFAULTS.requestMaxAgeMs;
+      const present = (mw: express.RequestHandler, header: string) => new Promise<number>((resolve) => {
+        const req = { header: (name: string) => (name === SBA_DEFAULTS.requestHeader ? header : undefined), headers: {}, method: 'POST', originalUrl: '/x', rawBody: '{}', body: {} };
+        const res = { status: (code: number) => ({ json: () => resolve(code) }) };
+        void mw(req as never, res as never, () => resolve(200));
+      });
+      const firsts: number[] = [];
+      const laters: string[] = [];
+      for (const lookupMs of [0, 1, SBA_DEFAULTS.rpcTimeoutMs - 1]) {
+        for (const offset of [1_000, 60_000 + maxAge - lookupMs - 1, 60_000 + maxAge - lookupMs, 60_000 + maxAge, 60_000 + maxAge + 1]) {
+          const mw = sbaRequestAuth({
+            chainId, verifyingContract: registry, purpose: EXAMPLE_PURPOSE,
+            predicate: async () => { clock += latency; return { identityId }; },
+            deriveIdentity: (a) => deriveIdentityLocal(a, 'SBA_SALT_V1', chainId),
+            allowlist: [identityId],
+            summaryOf: () => 'x',
+          });
+          const header = await rawRequest({ purpose: EXAMPLE_PURPOSE, method: 'POST', path: '/x', bodyHash: bodyHashOf('{}'), summary: 'x', nonce: nonce(), issuedAt: new Date(t0 + 60_000).toISOString() });
+          clock = t0; latency = 0;
+          firsts.push(await present(mw, header));
+          clock = t0 + offset; latency = lookupMs;
+          const again = await present(mw, header);
+          if (again !== 403) laters.push(`lookup ${lookupMs} ms, presented at +${offset} ms: ${again}`);
+        }
+      }
+      check('request: the edge-dated envelope is accepted the first time (control)', firsts.every((code) => code === 200));
+      check(`request: once accepted it is refused on every later presentation, whatever the lookup takes (2026-11-27 M-1)${laters.length ? ` [${laters.join('; ')}]` : ''}`, laters.length === 0);
+    } finally {
+      Date.now = realNow;
+    }
+  }
+
   // ═══ Construction-time guards (2026-10-13 hardening, V-01, V-03, V-05) ═
   const good = {
     chainId, verifyingContract: registry, purpose: EXAMPLE_PURPOSE,
@@ -249,6 +327,15 @@ async function main() {
   check('construct: zero verifyingContract throws (zero-semantics)', throws(() => sbaSessionAuth({ ...good, verifyingContract: '0x0000000000000000000000000000000000000000' })));
   check('construct: zero identity in allowlist throws (zero-semantics)', throws(() => sbaSessionAuth({ ...good, allowlist: [zeroHash] })));
   check('construct: a well-formed config constructs', !throws(() => sbaSessionAuth(good)) && !throws(() => sbaRequestAuth(good)));
+  // A time setting that is not a finite positive number silently removes
+  // a bound, so it must stop construction (2026-11-27 H-1).
+  const badTimes: unknown[] = [NaN, Infinity, 0, -1, '90000'];
+  for (const key of ['requestMaxAgeMs', 'sessionWindowMs', 'rpcTimeoutMs'] as const) {
+    check(`construct: ${key} of NaN, Infinity, zero, a negative number or a string throws in both modes (2026-11-27 H-1)`,
+      badTimes.every((bad) => throws(() => sbaSessionAuth({ ...good, [key]: bad as never })) && throws(() => sbaRequestAuth({ ...good, [key]: bad as never }))));
+  }
+  check('construct: finite positive time settings construct',
+    !throws(() => sbaSessionAuth({ ...good, sessionWindowMs: 600_000, rpcTimeoutMs: 1_000 })) && !throws(() => sbaRequestAuth({ ...good, requestMaxAgeMs: 30_000, rpcTimeoutMs: 1_000 })));
 
   // ═══ Environment-file configuration (server/sba-env.ts) ═════════════
   const goodEnv = { SBA_CHAIN_ID: String(chainId), SBA_REGISTRY: registry, SBA_PURPOSE: EXAMPLE_PURPOSE, SBA_IDENTITY_SALT: 'SBA_SALT_V1', SBA_ALLOWLIST: identityId };
@@ -257,6 +344,17 @@ async function main() {
   check('env: malformed SBA_CHAIN_ID throws', throws(() => sbaConfigFromEnv({ ...goodEnv, SBA_CHAIN_ID: 'mainnet' })));
   check('env: zero SBA_REGISTRY throws', throws(() => sbaConfigFromEnv({ ...goodEnv, SBA_REGISTRY: '0x0000000000000000000000000000000000000000' })));
   check('env: zero identity in SBA_ALLOWLIST throws', throws(() => sbaConfigFromEnv({ ...goodEnv, SBA_ALLOWLIST: `${identityId},${zeroHash}` })));
+
+  // The template ships every value empty, so a deployment that fills in
+  // only its chain, registry and allowlist still refuses to start.
+  const template = Object.fromEntries(
+    readFileSync(new URL('../.env.example', import.meta.url), 'utf8').split('\n')
+      .filter((line) => /^[A-Z_]+=/.test(line))
+      .map((line) => { const at = line.indexOf('='); return [line.slice(0, at), line.slice(at + 1).trim().replace(/^"(.*)"$/, '$1')]; }),
+  ) as Record<string, string>;
+  check('env: every value in .env.example ships empty', Object.keys(template).length === 5 && Object.values(template).every((value) => value === ''));
+  check('env: the template with only chain, registry and allowlist filled in refuses to start',
+    throws(() => sbaConfigFromEnv({ ...template, SBA_CHAIN_ID: String(chainId), SBA_REGISTRY: registry, SBA_ALLOWLIST: identityId })));
 
   // ═══ Session revocation ═════════════════════════════════════════════
   sessionAuth.revoke(session.nonce);

@@ -16,9 +16,11 @@ Terms used throughout:
   window (default 1h); revocable server-side at any instant by its nonce.
 - **Request mode** — every call carries its own signature bound to method,
   full URL, body hash, and a human-readable summary the server recomputes
-  from the request and verifies; single-use, non-replayable. One
-  dangerous action = one hardware confirmation that shows the action and
-  binds the bytes.
+  from the request and verifies; single-use and non-replayable within
+  the process that verified it. The record of used nonces lives in that
+  process's memory: it does not span replicas and does not survive a
+  restart (SPEC section 9). One dangerous action = one hardware
+  confirmation that shows the action and binds the bytes.
 
 ---
 
@@ -67,7 +69,8 @@ position.
 envelope re-verified against live chain state on every request; no session
 store, account row, or recovery path exists to attack. Database, backend,
 and RPC compromise each yield nothing: the console's authorization data
-cannot sign. This is the shape in which Soulbound Finance has run the SBA
+cannot sign, and its allowlist is a fixed set of identity values (the
+condition on the RPC case; SPEC section 5). This is the shape in which Soulbound Finance has run the SBA
 concept since April 2026, on its own implementation of the earlier MIT
 specification: session mode with a one-hour window, reads and
 preset-validated writes behind the same gauntlet, every mutation
@@ -160,6 +163,7 @@ everything else: this pattern deliberately does not replace workforce SSO.
 | Allowlist custody | Environment file (`SBA_ALLOWLIST`), loaded at startup | Authorization data, not secret; changes require deployment-level access and leave a change trail. Onboarding is one enrollment and one entry; offboarding is deleting the entry and redeploying |
 | Signer custody | Hardware wallet per operator, dedicated to this role | The signer key is the only secret in the system; give it the custody that fact deserves. Confirm the device renders EIP-712 fields for your typed data (Ledger needs a registered clear-signing descriptor), or the request summary is bound but not shown |
 | Summary function | One shared `summaryOf`, pure over the signed body | Decode the body once into a typed action; render the summary and execute from the same object. Include direction, amount, asset, counterparty. See SPEC 4 |
+| Replica topology | One replica for request-mode traffic, or a shared nonce store in front of every replica | Single-use is enforced per process. Two replicas that each keep their own nonce record will each accept the same envelope once, and a restart forgets consumed nonces for the rest of their windows. Route request-mode traffic to one replica, or wrap the middleware with a store all replicas share. See SPEC 9 |
 | Network posture | IP-fenced front end for high-value deployments | Defense in depth; bounds unauthenticated probing without touching the auth path |
 
 ## What not to use this for
