@@ -181,14 +181,19 @@ reachable chain — the server side offers no credential to attack.
 This repository is reviewed adversarially in two stages, by engineering
 before publication and by the security team after it, and the whole
 record is public in [`audits/`](audits/): every finding, its severity,
-what we did about it, and where we were wrong.
+what we did about it, and where we were wrong. From 2026-11-27 the
+second stage is run on sbs-engage, Soulbound Security's productized
+review harness, which runs on Claude Mythos under Anthropic's CVP
+approval. Its report and its full Markdown record are published as it
+produced them, under the filenames it gives them; SECURITY.md names the
+revision that fixed each finding.
 
 | Date | Review | Outcome |
 | --- | --- | --- |
 | [2026-10-11](audits/2026-10-11-internal-adversarial-review.md) | Engineering adversarial review, pre-publication | 1 Medium (nonce consumed before verification), fixed in the same revision |
 | [2026-10-13](audits/2026-10-13-zero-semantics-hardening.md) | Engineering review against the zero-semantics class | 2 Low hardened: unconditional zero-identity rejection, loud construction-time config validation |
 | [2026-10-16](audits/2026-10-16-soulbound-security-audit.md) | **Security team review**, conducted blind to platform context, harness-verified ([PDF](audits/2026-10-16-soulbound-security-audit.pdf)) | 13 findings and 3 notes, all reproduced (20/20 on the review's harness): 1 High claim, 5 Medium, 6 Low, 1 Informational. Documents corrected, implementation fixes shipped as v1.1 (envelope format 2), rejection matrix extended from 8 to 48 checks and moved into CI; one false statement in our own 2026-10-11 review corrected in place |
-| [2026-11-27](audits/2026-11-27-soulbound-security-audit.md) | **Security team audit** of v1.1, conducted blind to platform context ([PDF](audits/2026-11-27-soulbound-security-audit.pdf)) | 5 findings: 1 High, 1 Medium, 3 Low. All five fixed, and each closed when the audit was re-run against its fix: time settings validated at construction, a nonce clock gap closed, the example summary made injective, "single-use" qualified as per process, and the enrollment approval extended to cover the commitment (a change to the approval's signed format). Three hardening changes alongside; rejection matrix extended from 48 to 71 checks; one statement in the record narrowed to what the code supports |
+| [2026-11-27](audits/sba-auth_review.md) | **Audit of v1.1 on sbs-engage**, conducted blind to platform context ([`sba-auth_review.pdf`](audits/sba-auth_review.pdf), [`sba-auth_review.md`](audits/sba-auth_review.md)) | 5 findings: 1 High, 1 Medium, 3 Low. All five fixed, and each closed when the audit was re-run against its fix: time settings validated at construction (H-1, `1295464`), a nonce clock gap closed (M-1, `1295464`), the example summary made injective (L-1, `1295464` and `dc5a25a`), "single-use" qualified as per process (L-2, `1295464` and `dc5a25a`), and the enrollment approval extended to cover the commitment, a change to the approval's signed format (L-3, `5e5207c`). Three hardening changes alongside; rejection matrix extended from 48 to 71 checks; one statement in the record narrowed to what the code supports |
 
 The standard we hold ourselves to: findings are published with
 severity and reasoning, fixes ship in the open, claims that turn out to

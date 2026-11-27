@@ -355,7 +355,7 @@ which this repo's contracts follow.
 
 ## 10. Changelog
 
-**After 1.1 (2026-11-27), from the security team audit of 1.1.** The
+**After 1.1 (2026-11-27), from the audit of 1.1.** The
 enrollment approval now covers the commitment: the signed type is
 `EnrollmentApproval(address candidate,bytes32 commitment,bytes32
 eulaHash)`, so under approval-gated enrollment the commitment recorded
