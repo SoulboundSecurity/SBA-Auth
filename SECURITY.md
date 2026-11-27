@@ -15,8 +15,8 @@ security team review, conducted blind to platform context
 dispositioned there, and a security team audit of v1.1
 ([2026-11-27](audits/2026-11-27-soulbound-security-audit.md),
 [report PDF](audits/2026-11-27-soulbound-security-audit.pdf)) whose five
-findings are dispositioned there: four fixed and closed when the audit
-was re-run against the fixes, one Low open. External reviews are welcome
+findings are dispositioned there: all five fixed, and each closed when
+the audit was re-run against its fix. External reviews are welcome
 and will be recorded in the same log.
 
 ## How we review

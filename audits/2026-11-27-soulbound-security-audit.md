@@ -27,9 +27,9 @@ control was confirmed by a test.
 
 The audit report is reproduced in full as
 [`2026-11-27-soulbound-security-audit.pdf`](2026-11-27-soulbound-security-audit.pdf).
-It is the report as it stands after the fixes: the findings still open,
-and the record of each finding closed, with what the reviewer saw at
-the fixed revision.
+It is the report as it stands after the fixes: no finding open, and the
+record of each finding closed, with what the reviewer saw at the fixed
+revision.
 
 Five findings: one High, one Medium, three Low. None is an
 authentication bypass under the configuration the documents describe.
@@ -39,10 +39,10 @@ the default configuration and narrow; two of the Low are about what the
 reference material teaches an adopter, and one is about what the
 enrollment record attests. Severity below is the audit's.
 
-**Status.** Four of the five findings are fixed and were closed when the
-audit was re-run against the fixes: the High, the Medium and two Low.
-One Low is open. The changes are in revisions `1295464` and `dc5a25a`;
-what changed and what the re-run found are recorded below.
+**Status.** All five findings are fixed, and each was closed when the
+audit was re-run against its fix. No finding is open. The changes are
+in revisions `1295464`, `dc5a25a` and `5e5207c`; what changed and what
+the re-runs found are recorded below.
 
 ---
 
@@ -54,13 +54,13 @@ what changed and what the re-run found are recorded below.
 | M-1 | Request-mode nonce expiry is measured at a later clock reading than the age check (`sbaRequestAuth`, `NonceCache.consume`). An envelope dated at the edge of the 60 second future allowance can be accepted a second time at the end of its life, inside one process, with no restart. Default configuration; the band is as wide as the difference in lookup latency between the two presentations | Medium | Fixed in `1295464`. Closed on re-run; guarded by a test |
 | L-1 | The shipped `summarize` in `example/server.ts` and the README integration snippet are not injective over what a handler executes: several distinct bodies present the signer with one text. The body hash still binds the bytes. The loss is realised when an adopter's handler acts on a field the summary does not distinguish | Low (example) | Fixed in `1295464` and `dc5a25a`. Open on the first re-run, closed on the second; the example is guarded by a test, the two document snippets are not |
 | L-2 | `USE_CASES.md` and `README.md` state request mode is single-use without the per-process qualifier that SPEC.md section 9 and the code carry, and the configuration table has no row for replica topology or nonce storage | Low (document) | Fixed in `1295464`, with three comments brought into line in `dc5a25a`. Closed on re-run |
-| L-3 | The enrollment authority's approval covers the candidate and the terms hash and not the commitment (`contracts/SoulboundAuthToken.sol`), so an approved candidate records any commitment, permanently. No access is gained: the allowlist still decides | Low | Open. Not addressed in these revisions |
+| L-3 | The enrollment authority's approval covers the candidate and the terms hash and not the commitment (`contracts/SoulboundAuthToken.sol`), so an approved candidate records any commitment, permanently. No access is gained: the allowlist still decides | Low | Fixed in `5e5207c`. Closed on re-run; guarded by a test |
 
 ## Fixed in the revisions that follow the audit
 
 Verified by strict typecheck and by the end-to-end matrix, which grows
-from 48 to 65 checks. Each code change landed with checks that failed
-against the audited revision, 13 in all.
+from 48 to 71 checks. Each code change landed with checks that failed
+against the audited revision, 15 in all.
 
 - **H-1:** `assertConfig` refuses a time setting that is not a finite
   positive number. `sessionWindowMs`, `requestMaxAgeMs` and
@@ -86,6 +86,17 @@ against the audited revision, 13 in all.
   and the comments in the client helper and the middleware header say
   the same.
 
+- **L-3:** the enrollment approval covers the commitment. The signed
+  type is `EnrollmentApproval(address candidate,bytes32
+  commitment,bytes32 eulaHash)`, and the commitment passed to
+  `mintIdentity` is the one checked against the signature, so under
+  approval-gated enrollment the value recorded is the one the authority
+  approved. This changes the approval's signed format: an approval in
+  the earlier form does not verify against a registry deployed from
+  this revision. A registry already deployed keeps the bytecode it has
+  and the gap. Approval-gated enrollment had no check in the matrix and
+  has six now.
+
 Hardening done alongside. These are not findings of this audit and the
 re-run did not read them:
 
@@ -100,7 +111,7 @@ re-run did not read them:
 
 ## Result of re-running the audit
 
-The audit was re-run twice, each time reading the reported findings
+The audit was re-run three times, each time reading the reported findings
 against the fixed revision and the closure condition the audit gave for
 each. A re-run reads what was reported. It raises no new finding and is
 not a fresh audit.
@@ -109,15 +120,20 @@ not a fresh audit.
 | --- | --- | --- |
 | `1295464` | All five findings | H-1, M-1 and L-2 closed. L-1 open: one of its three reported places was unchanged. L-3 open: the contract is unchanged |
 | `dc5a25a` | L-1 | Closed. L-3 stands as reported |
+| `5e5207c` | L-3 | Closed |
 
 Each closure names the line that stops the reported path. The reviewers
 read the new checks in `example/demo.ts` and did not run them; the
-matrix runs in CI on every push and passes 65 of 65. Three closures are
+matrix runs in CI on every push and passes 71 of 71. Four closures are
 guarded by a test that would fail if the fix were reverted. L-2 is a
 document finding and has none, and nothing fails if the README snippet
-or the loader's header example reverts.
+or the loader's header example reverts. Of the six enrollment checks,
+two guard L-3 on their own (the earlier form is refused; the approved
+commitment mints and is recorded); the two substitution checks would
+also pass against the earlier contract, where a new-form approval never
+verified.
 
-Left over, noted by the re-run. None changed a verdict; none is decided
+Left over, noted by the re-runs. None changed a verdict; none is decided
 yet:
 
 - `rpcTimeoutMs` is read from the configuration object on every
@@ -133,9 +149,16 @@ yet:
 - The clock is not monotonic. A backward step while the nonce cache is
   at capacity is the one remaining way an expired nonce could be gone
   while its envelope is inside its life again.
-- USE_CASES.md describes the commitment field as the binding to a
-  verified person without saying the authority's approval does not
-  attest it. This belongs with L-3.
+- A registry entry does not record whether it was minted under an
+  enrollment authority, and the controller can set the authority to
+  zero. Someone reading the roster must check the
+  `EnrollmentAuthorityChanged` history to know whether a given
+  commitment was attested.
+- The approval binds a commitment to a candidate and does not make
+  commitments unique. An authority that signs the same commitment for
+  two addresses records it twice.
+- A registry deployed before `5e5207c` keeps the earlier bytecode and
+  the gap L-3 describes. Nothing in this repository reaches it.
 
 ## Corrected in this log
 
@@ -188,8 +211,10 @@ and the allowlist all fail closed. What needed work was at the edge of
 it: the timing settings were trusted as given, and one clock reading
 was taken too early.
 
-After the fixes: one Low open across eight sections. The time settings
-are validated at construction, age and single-use are judged on one
-clock reading, and the reference material teaches the summary pattern
-the specification describes. What remains open is what the enrollment
-record attests under approval-gated enrollment.
+After the fixes: no finding open across eight sections. The time
+settings are validated at construction, age and single-use are judged
+on one clock reading, the reference material teaches the summary
+pattern the specification describes, and under approval-gated
+enrollment the commitment on record is the one the authority approved.
+A re-run reads what was reported and raises nothing new; the next
+reading that owes nothing to this list is the next audit.
